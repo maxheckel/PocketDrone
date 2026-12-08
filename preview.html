@@ -47,6 +47,7 @@ function randomScene() {
     mode: Math.floor(Math.random() * 2),
     bpm,
     swellSeconds,
+    colorSwellSeconds: 18 + Math.floor(Math.random() * 25),
     droneShapes: Array.from({ length: 3 }, () => waveformNames[Math.floor(Math.random() * waveformNames.length)]),
     leadShape: waveformNames[Math.floor(Math.random() * waveformNames.length)],
     drumSet: {
@@ -95,7 +96,11 @@ function animateDrone() {
   if (!playing) return;
   const now = audio.currentTime;
   const swell = 0.48 + 0.32 * Math.sin(2 * Math.PI * now / scene.swellSeconds);
-  droneGain.gain.setTargetAtTime(swell, now, 2.5);
+  const colorSwell = 0.58 + 0.32 * Math.sin(2 * Math.PI * now / scene.colorSwellSeconds + Math.PI / 3);
+  droneGain.gain.setTargetAtTime(1, now, 2.5);
+  droneLayers[0].gain.setTargetAtTime(0.035 * swell, now, 2.5);
+  droneLayers[1].gain.setTargetAtTime(0.022 * swell, now, 2.5);
+  droneLayers[2].gain.setTargetAtTime(0.014 * colorSwell, now, 2.5);
   requestAnimationFrame(animateDrone);
 }
 
@@ -179,7 +184,7 @@ function schedule() {
 
 function updateStatus() {
   const modeName = scene.mode ? 'minor pentatonic' : 'major pentatonic';
-  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · swell ${scene.swellSeconds}s · drone ${scene.droneShapes.join(', ')} · melody ${scene.leadShape} · randomized drums`;
+  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · swells ${scene.swellSeconds}s / ${scene.colorSwellSeconds}s · drone ${scene.droneShapes.join(', ')} · melody ${scene.leadShape} · randomized drums`;
 }
 
 document.querySelector('#play').addEventListener('click', async () => {

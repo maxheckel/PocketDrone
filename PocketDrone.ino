@@ -13,7 +13,7 @@ struct Osc {
   void tune(float hz) { step = uint32_t(hz * (4294967296.0 / rate)); }
   int sample() { phase += step; return waves[shape][phase >> 22]; }
 };
-Osc root, fifth, color, lead, swell, kickDrum, snareA, snareB, hatA, hatB, hatC;
+Osc root, fifth, color, lead, swell, colorSwell, kickDrum, snareA, snareB, hatA, hatB, hatC;
 uint32_t beat, remaining, duration, beatRemaining = 0, drumBeat = 0;
 uint32_t kickEnvelope = 0, snareEnvelope = 0, hatEnvelope = 0;
 bool melodyActive = false;
@@ -57,6 +57,8 @@ void newScene() {
   int swellSeconds = 24 + int(52.0f * powf(randomAmount, fasterTempoBias));
   swell.tune(1.0f / swellSeconds);
   swell.phase = 0xc0000000u;
+  colorSwell.tune(1.0f / random(18, 43));
+  colorSwell.phase = 0x40000000u;
   remaining = 0;
   drumBeat = 0;
   beatRemaining = 0;
@@ -99,11 +101,15 @@ void setup() {
 
 void loop() {
   static int gain = 0;
+  static uint8_t gainDivider = 0;
   static bool changing = false;
   if (pressed()) changing = true;
   for (int i = 0; i < 64; i++) {
-    if (changing && --gain <= 0) { gain = 0; newScene(); changing = false; }
-    else if (!changing && gain < 2048) ++gain;
+    if (++gainDivider >= 32) {
+      gainDivider = 0;
+      if (changing && --gain <= 0) { gain = 0; newScene(); changing = false; }
+      else if (!changing && gain < 2048) ++gain;
+    }
     if (!beatRemaining) {
       int step = drumBeat % 8;
       if (kickPattern[step]) kickEnvelope = rate / 5;
@@ -129,7 +135,9 @@ void loop() {
       if (--remaining == 0) melodyActive = false;
     }
     int breath = (32768 + swell.sample()) / 256;
-    int drone = (root.sample() / 3 + fifth.sample() / 5 + color.sample() / 6) * breath / 256;
+    int colorBreath = (32768 + colorSwell.sample()) / 256;
+    int drone = (root.sample() / 3 + fifth.sample() / 5) * breath / 256;
+    drone += color.sample() / 6 * colorBreath / 256;
     int drums = 0;
     if (kickEnvelope) {
       drums += kickDrum.sample() * int(kickEnvelope) / int(rate / 5) / 5;

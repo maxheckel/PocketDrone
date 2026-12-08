@@ -59,8 +59,8 @@ def render(path, seconds, seed):
         )
         for table, value in zip(tables, values):
             table.append(round(32767 * value))
-    root, fifth, color, lead, swell, kick, snare_a, snare_b, hat_a, hat_b, hat_c = (
-        Oscillator(tables[0]) for _ in range(11))
+    root, fifth, color, lead, swell, color_swell, kick, snare_a, snare_b, hat_a, hat_b, hat_c = (
+        Oscillator(tables[0]) for _ in range(12))
 
     tonic = 36 + rng.randrange(12)
     mode = rng.randrange(2)
@@ -85,6 +85,9 @@ def render(path, seconds, seed):
         hat.table = tables[3]
     swell.tune(1.0 / swell_seconds)
     swell.phase = 0xC0000000
+    color_swell_seconds = rng.randrange(18, 43)
+    color_swell.tune(1.0 / color_swell_seconds)
+    color_swell.phase = 0x40000000
 
     remaining = 0
     duration = 0
@@ -134,9 +137,10 @@ def render(path, seconds, seed):
                 melody = c_div(melody * decay, 256)
                 remaining -= 1
             breath = (32768 + swell.sample()) // 256
-            drone = (c_div(root.sample(), 3) + c_div(fifth.sample(), 5)
-                     + c_div(color.sample(), 6))
+            color_breath = (32768 + color_swell.sample()) // 256
+            drone = c_div(c_div(root.sample(), 3) + c_div(fifth.sample(), 5), 1)
             drone = c_div(drone * breath, 256)
+            drone += c_div(c_div(color.sample(), 6) * color_breath, 256)
             drums = 0
             if kick_remaining:
                 drums += c_div(c_div(kick.sample() * kick_remaining, kick_length), 5)
