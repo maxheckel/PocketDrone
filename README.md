@@ -1,6 +1,6 @@
 # Pocket Drone
 
-A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap the button for a new tonic, major or minor pentatonic scale, tempo (48–92 BPM), drone swell period (24–75 seconds), and random oscillator shapes. Each drone layer and the foreground voice can use sine, triangle, sawtooth, or square waves. Higher notes arrive less often, while root, fifth, and third form a slowly breathing chord bed. Each press fades the old scene out before the new one starts.
+A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap the button for a new tonic, major or minor pentatonic scale, tempo (48–140 BPM), drone swell period (24–75 seconds), and random oscillator shapes. Faster tempos make shorter swell periods more likely. Each drone layer and the foreground voice can use sine, triangle, sawtooth, or square waves. Higher notes arrive less often, while root, fifth, and third form a slowly breathing chord bed. Each press fades the old scene out before the new one starts.
 
 ## Assemble
 

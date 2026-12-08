@@ -39,18 +39,38 @@ let droneGain;
 let waveformNames = ['sine', 'triangle', 'sawtooth', 'square'];
 
 function randomScene() {
+  const bpm = 48 + Math.floor(Math.random() * 93);
+  const tempoBias = 1 + (bpm - 48) / 46;
+  const swellSeconds = 24 + Math.floor(52 * Math.pow(Math.random(), tempoBias));
   return {
     tonic: 36 + Math.floor(Math.random() * 12),
     mode: Math.floor(Math.random() * 2),
-    bpm: 48 + Math.floor(Math.random() * 45),
-    swellSeconds: 24 + Math.floor(Math.random() * 52),
+    bpm,
+    swellSeconds,
     droneShapes: Array.from({ length: 3 }, () => waveformNames[Math.floor(Math.random() * waveformNames.length)]),
     leadShape: waveformNames[Math.floor(Math.random() * waveformNames.length)],
-    nextAt: audio.currentTime + 0.15
+    drumSet: {
+      kickHz: 55 + Math.random() * 45,
+      snareHz: [130 + Math.random() * 90, 230 + Math.random() * 130],
+      hatHz: [4800 + Math.random() * 1100, 6500 + Math.random() * 1500, 8300 + Math.random() * 1700]
+    },
+    nextBeatAt: audio.currentTime + 0.15,
+    drumStep: 0,
+    drumPattern: randomDrumBar()
   };
 }
 
 function frequency(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
+
+function randomDrumBar() {
+  const kicks = Array.from({ length: 8 }, (_, step) => step === 0 || Math.random() < (step % 2 ? 0.16 : 0.42));
+  const snares = Array.from({ length: 8 }, (_, step) =>
+    (step === 2 || step === 6) ? Math.random() < 0.78 : (step % 2 === 1 && Math.random() < 0.12));
+  const hats = Array.from({ length: 8 }, (_, step) => Math.random() < (step % 2 ? 0.48 : 0.78));
+  snares[2] = true;
+  snares[6] = Math.random() < 0.82;
+  return { kicks, snares, hats };
+}
 
 function startDrone() {
   droneGain = audio.createGain();
@@ -85,31 +105,81 @@ function pluck(midi, when, duration) {
   osc.type = scene.leadShape;
   osc.frequency.value = frequency(midi);
   env.gain.setValueAtTime(0, when);
-  env.gain.linearRampToValueAtTime(0.11, when + 0.025);
+  env.gain.linearRampToValueAtTime(0.055, when + 0.025);
   env.gain.exponentialRampToValueAtTime(0.001, when + Math.max(0.12, duration * 0.8));
   osc.connect(env).connect(audio.destination);
   osc.start(when);
   osc.stop(when + duration);
 }
 
+function tonalDrum(when, duration, level, frequencies, type, cutoff) {
+  const filter = audio.createBiquadFilter();
+  const env = audio.createGain();
+  filter.type = 'highpass';
+  filter.frequency.value = cutoff;
+  env.gain.setValueAtTime(level, when);
+  env.gain.exponentialRampToValueAtTime(0.001, when + duration);
+  filter.connect(env).connect(audio.destination);
+  for (const frequency of frequencies) {
+    const osc = audio.createOscillator();
+    osc.type = type;
+    osc.frequency.value = frequency;
+    osc.connect(filter);
+    osc.start(when);
+    osc.stop(when + duration);
+  }
+}
+
+function kick(when, baseFrequency) {
+  const osc = audio.createOscillator();
+  const env = audio.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(baseFrequency * 1.6, when);
+  osc.frequency.exponentialRampToValueAtTime(baseFrequency * 0.65, when + 0.13);
+  env.gain.setValueAtTime(0.24, when);
+  env.gain.exponentialRampToValueAtTime(0.001, when + 0.22);
+  osc.connect(env).connect(audio.destination);
+  osc.start(when);
+  osc.stop(when + 0.23);
+}
+
+function playBeat(when, index) {
+  const position = index % 8;
+  const hasKick = scene.drumPattern.kicks[position];
+  const hasSnare = scene.drumPattern.snares[position];
+  if (hasKick) kick(when, scene.drumSet.kickHz);
+  if (hasSnare) {
+    tonalDrum(when, 0.16, 0.09, scene.drumSet.snareHz, 'triangle', 900);
+  }
+  if ((hasKick || hasSnare) && Math.random() < 0.58) {
+    const beat = 60 / scene.bpm;
+    const duration = beat * (2 + Math.floor(Math.random() * 5));
+    const scale = scaleOptions[scene.mode];
+    const note = scene.tonic + 12 * (1 + Math.floor(Math.random() * 3)) + scale[Math.floor(Math.random() * scale.length)];
+    pluck(note, when, duration);
+  }
+  if (scene.drumPattern.hats[position]) {
+    tonalDrum(when, 0.035, position % 2 === 0 ? 0.02 : 0.013,
+      scene.drumSet.hatHz, 'square', 5000);
+  }
+}
+
 function schedule() {
   if (!playing) return;
   const now = audio.currentTime;
-  while (scene.nextAt < now + 0.12) {
-    const beat = 60 / scene.bpm;
-    // Leave more room between foreground pings for a calmer, sparser texture.
-    const duration = beat * (2 + Math.floor(Math.random() * 5));
-    const scale = scaleOptions[scene.mode];
-    const note = scene.tonic + 24 + 12 * Math.floor(Math.random() * 2) + scale[Math.floor(Math.random() * scale.length)];
-    pluck(note, scene.nextAt, duration);
-    scene.nextAt += duration;
+  const beatLength = 30 / scene.bpm;
+  while (scene.nextBeatAt < now + 0.12) {
+    playBeat(scene.nextBeatAt, scene.drumStep);
+    scene.drumStep = (scene.drumStep + 1) % 8;
+    if (scene.drumStep === 0) scene.drumPattern = randomDrumBar();
+    scene.nextBeatAt += beatLength;
   }
   noteTimer = setTimeout(schedule, 40);
 }
 
 function updateStatus() {
   const modeName = scene.mode ? 'minor pentatonic' : 'major pentatonic';
-  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · swell ${scene.swellSeconds}s · drone ${scene.droneShapes.join(', ')} · melody ${scene.leadShape}`;
+  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · swell ${scene.swellSeconds}s · drone ${scene.droneShapes.join(', ')} · melody ${scene.leadShape} · randomized drums`;
 }
 
 document.querySelector('#play').addEventListener('click', async () => {

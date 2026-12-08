@@ -13,26 +13,54 @@ struct Osc {
   void tune(float hz) { step = uint32_t(hz * (4294967296.0 / rate)); }
   int sample() { phase += step; return waves[shape][phase >> 22]; }
 };
-Osc root, fifth, color, lead, swell;
-uint32_t beat, remaining, duration;
+Osc root, fifth, color, lead, swell, kickDrum, snareA, snareB, hatA, hatB, hatC;
+uint32_t beat, remaining, duration, beatRemaining = 0, drumBeat = 0;
+uint32_t kickEnvelope = 0, snareEnvelope = 0, hatEnvelope = 0;
+bool melodyActive = false;
+bool kickPattern[8], snarePattern[8], hatPattern[8];
 int tonic, mode, leadShape;
+int kickNote, snareNoteA, snareNoteB, hatNoteA, hatNoteB, hatNoteC;
 const int scales[2][5] = {{0,2,4,7,9},{0,3,5,7,10}};
 float hz(int midi) { return 440 * exp2f((midi - 69) / 12.0f); }
+
+void randomizeDrumBar() {
+  for (int step = 0; step < 8; step++) {
+    kickPattern[step] = step == 0 || random(100) < (step % 2 ? 16 : 42);
+    snarePattern[step] = (step == 2 || step == 6) ? random(100) < 78 :
+                         (step % 2 && random(100) < 12);
+    hatPattern[step] = random(100) < (step % 2 ? 48 : 78);
+  }
+  snarePattern[2] = true;
+  snarePattern[6] = random(100) < 82;
+}
 
 void newScene() {
   tonic = 36 + random(12);
   mode = random(2);
-  beat = rate * 60 / random(48, 93);
+  int bpm = random(48, 141);
+  beat = rate * 60 / bpm;
   root.tune(hz(tonic));
   fifth.tune(hz(tonic + 7));
   color.tune(hz(tonic + (mode ? 3 : 4) + 12));
+  kickNote = random(48, 97);
+  snareNoteA = random(120, 221); snareNoteB = random(230, 361);
+  hatNoteA = random(4600, 6201); hatNoteB = random(6500, 8101); hatNoteC = random(8400, 10001);
+  kickDrum.tune(kickNote);
+  snareA.tune(snareNoteA); snareB.tune(snareNoteB);
+  hatA.tune(hatNoteA); hatB.tune(hatNoteB); hatC.tune(hatNoteC);
   root.shape = random(4);
   fifth.shape = random(4);
   color.shape = random(4);
   leadShape = random(4);
-  swell.tune(1.0f / random(24, 76));
+  float randomAmount = random(1000) / 1000.0f;
+  float fasterTempoBias = 1.0f + (bpm - 48) / 46.0f;
+  int swellSeconds = 24 + int(52.0f * powf(randomAmount, fasterTempoBias));
+  swell.tune(1.0f / swellSeconds);
   swell.phase = 0xc0000000u;
   remaining = 0;
+  drumBeat = 0;
+  beatRemaining = 0;
+  randomizeDrumBar();
 }
 
 bool pressed() {
@@ -76,20 +104,47 @@ void loop() {
   for (int i = 0; i < 64; i++) {
     if (changing && --gain <= 0) { gain = 0; newScene(); changing = false; }
     else if (!changing && gain < 2048) ++gain;
-    if (!remaining) {
-      duration = beat * random(4, 13) / 2;
-      lead.tune(hz(tonic + 24 + 12 * random(2) + scales[mode][random(5)]));
-      lead.shape = leadShape;
-      remaining = duration;
+    if (!beatRemaining) {
+      int step = drumBeat % 8;
+      if (kickPattern[step]) kickEnvelope = rate / 5;
+      if (snarePattern[step]) snareEnvelope = rate * 16 / 100;
+      if (hatPattern[step]) hatEnvelope = rate * 35 / 1000;
+      if ((kickPattern[step] || snarePattern[step]) && random(100) < 58) {
+        duration = beat * random(4, 13) / 2;
+        lead.tune(hz(tonic + 12 * random(1, 4) + scales[mode][random(5)]));
+        lead.shape = leadShape;
+        remaining = duration;
+        melodyActive = true;
+      }
+      beatRemaining = beat / 2;
+      ++drumBeat;
+      if (step == 7) randomizeDrumBar();
     }
     // Short attack, then a plucked decay and a little space before the next note.
-    int attack = min(uint32_t(256), duration - remaining);
-    int decay = int(remaining * 256 / duration);
-    int melody = lead.sample() * attack / 256 * decay / 256 * decay / 256;
+    int melody = 0;
+    if (melodyActive && remaining) {
+      int attack = min(uint32_t(256), duration - remaining);
+      int decay = int(remaining * 256 / duration);
+      melody = lead.sample() * attack / 256 * decay / 256 * decay / 256;
+      if (--remaining == 0) melodyActive = false;
+    }
     int breath = (32768 + swell.sample()) / 256;
     int drone = (root.sample() / 3 + fifth.sample() / 5 + color.sample() / 6) * breath / 256;
-    int16_t out = (drone / 12 + melody / 16) * gain / 2048;
+    int drums = 0;
+    if (kickEnvelope) {
+      drums += kickDrum.sample() * int(kickEnvelope) / int(rate / 5) / 5;
+      --kickEnvelope;
+    }
+    if (snareEnvelope) {
+      drums += (snareA.sample() + snareB.sample()) * int(snareEnvelope) / int(rate * 16 / 100) / 16;
+      --snareEnvelope;
+    }
+    if (hatEnvelope) {
+      drums += (hatA.sample() + hatB.sample() + hatC.sample()) * int(hatEnvelope) / int(rate * 35 / 1000) / 40;
+      --hatEnvelope;
+    }
+    int16_t out = (drone / 12 + melody / 32 + drums) * gain / 2048;
     audio.write16(out, out);
-    --remaining;
+    --beatRemaining;
   }
 }
