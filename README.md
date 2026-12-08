@@ -1,0 +1,26 @@
+# Pocket Drone
+
+A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap the button for a new tonic, major or minor pentatonic scale, tempo (48–92 BPM), and drone swell period (24–75 seconds). The low root and fifth breathe together while higher notes ring out at changing intervals. Each press fades the old scene out before the new one starts.
+
+## Assemble
+
+- Raspberry Pi Pico 2 with soldered headers and a [Pimoroni Pico Audio Pack, PIM544](https://shop.pimoroni.com/products/pico-audio-pack). Align the pack's USB-end marking with the Pico's USB connector. The pack handles digital-to-analog conversion and headphone amplification.
+- Wire a normally open momentary switch between GP15 (physical pin 20) and GND (pin 18). Solder the leads to the exposed pads if the pack covers the headers. The sketch enables the internal pull-up.
+- Set the pack to low gain and plug headphones into the headphone jack. Use USB for power. The Uno R3 is unnecessary for this build.
+
+## Upload
+
+In Arduino IDE settings add this board manager URL:
+`https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`
+
+Install **Raspberry Pi Pico/RP2040/RP2350** by Earle F. Philhower in Boards Manager. Select **Raspberry Pi Pico 2** under that board package, open PocketDrone.ino, connect the Pico 2 with a USB data cable, select its port and upload. For a first upload, hold BOOTSEL while plugging in the Pico 2, release it, and select the UF2 board/port. Audio starts automatically after reboot.
+
+The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word select and GP22 active-low mute. An existing audio shield may be reusable depending on its interface, signal voltage and headphone output. Identify its model before connecting it.
+
+## Hear a closer preview on your computer
+
+Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`, then open the WAV in your usual audio player. The renderer follows the sketch's 32 kHz sample rate, wavetable oscillators, note envelopes, drone swell, and scene randomization. Add `--seed 7` to render a repeatable scene, or `--seconds 60` to change the duration. This renders the sketch's digital signal, while your computer's sound hardware still determines the final playback tone and volume. It does not verify the Pico upload or Audio Pack.
+
+## Bluetooth headphones
+
+Plug a 3.5 mm Bluetooth audio transmitter into the pack's headphone jack, put it in transmit (TX) mode if switchable, then pair the headphones directly with the transmitter. A phone is optional and no app is required. The transmitter handles Bluetooth encoding and adds some playback delay. Charge it according to its manual. An example is the [Twelve South AirFly SE](https://support.twelvesouth.com/en-US/airfly-se-bose-quickstart-guide-403765).

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pocket Drone Preview</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101611; color: #eef1df; }
+    body { max-width: 620px; margin: 12vh auto; padding: 24px; }
+    h1 { font-size: clamp(2rem, 7vw, 3.6rem); margin: 0 0 .35em; letter-spacing: -.04em; }
+    p { color: #b7c1ac; line-height: 1.55; }
+    .controls { display: flex; gap: 12px; flex-wrap: wrap; margin: 2rem 0; }
+    button { border: 0; border-radius: 999px; padding: 14px 22px; font: inherit; font-weight: 650; cursor: pointer; background: #d4e88f; color: #17200f; }
+    button.secondary { background: #303b31; color: #eef1df; }
+    #status { min-height: 1.5em; color: #d4e88f; }
+    .note { font-size: .9rem; color: #8e9b89; }
+  </style>
+</head>
+<body>
+  <h1>Pocket Drone</h1>
+  <p>A browser sound sketch inspired by the Pico program. Start playback, then randomize the key, scale, tempo, and slow-moving drone.</p>
+  <div class="controls">
+    <button id="play">Start listening</button>
+    <button id="randomize" class="secondary" disabled>Randomize</button>
+  </div>
+  <p id="status" aria-live="polite">Audio starts only after you press Start listening.</p>
+  <p class="note">This previews the musical idea. It does not compile or emulate the Pico, audio pack, or headphone output.</p>
+<script>
+const audio = new (window.AudioContext || window.webkitAudioContext)();
+const scaleOptions = [[0, 2, 4, 7, 9], [0, 3, 5, 7, 10]];
+const names = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
+let scene = null;
+let playing = false;
+let nextNote = 0;
+let noteTimer;
+let droneOsc = [];
+let droneGain;
+
+function randomScene() {
+  return {
+    tonic: 36 + Math.floor(Math.random() * 12),
+    mode: Math.floor(Math.random() * 2),
+    bpm: 48 + Math.floor(Math.random() * 45),
+    swellSeconds: 24 + Math.floor(Math.random() * 52),
+    nextAt: audio.currentTime + 0.15
+  };
+}
+
+function frequency(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
+
+function startDrone() {
+  droneGain = audio.createGain();
+  droneGain.gain.value = 0;
+  droneGain.connect(audio.destination);
+  for (const [semitones, level] of [[0, 0.045], [7, 0.024]]) {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = frequency(scene.tonic + semitones);
+    gain.gain.value = level;
+    osc.connect(gain).connect(droneGain);
+    osc.start();
+    droneOsc.push(osc);
+  }
+  animateDrone();
+}
+
+function animateDrone() {
+  if (!playing) return;
+  const now = audio.currentTime;
+  const swell = 0.48 + 0.32 * Math.sin(2 * Math.PI * now / scene.swellSeconds);
+  droneGain.gain.setTargetAtTime(swell, now, 2.5);
+  requestAnimationFrame(animateDrone);
+}
+
+function pluck(midi, when, duration) {
+  const osc = audio.createOscillator();
+  const env = audio.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = frequency(midi);
+  env.gain.setValueAtTime(0, when);
+  env.gain.linearRampToValueAtTime(0.11, when + 0.025);
+  env.gain.exponentialRampToValueAtTime(0.001, when + Math.max(0.12, duration * 0.8));
+  osc.connect(env).connect(audio.destination);
+  osc.start(when);
+  osc.stop(when + duration);
+}
+
+function schedule() {
+  if (!playing) return;
+  const now = audio.currentTime;
+  while (scene.nextAt < now + 0.12) {
+    const beat = 60 / scene.bpm;
+    // Leave more room between foreground pings for a calmer, sparser texture.
+    const duration = beat * (2 + Math.floor(Math.random() * 7)) / 2;
+    const scale = scaleOptions[scene.mode];
+    const note = scene.tonic + 24 + 12 * Math.floor(Math.random() * 2) + scale[Math.floor(Math.random() * scale.length)];
+    pluck(note, scene.nextAt, duration);
+    scene.nextAt += duration;
+  }
+  noteTimer = setTimeout(schedule, 40);
+}
+
+function updateStatus() {
+  const modeName = scene.mode ? 'minor pentatonic' : 'major pentatonic';
+  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · drone swell ${scene.swellSeconds}s`;
+}
+
+document.querySelector('#play').addEventListener('click', async () => {
+  await audio.resume();
+  if (!playing) {
+    scene = randomScene();
+    playing = true;
+    startDrone();
+    schedule();
+    document.querySelector('#play').textContent = 'Stop';
+    document.querySelector('#randomize').disabled = false;
+  } else {
+    playing = false;
+    clearTimeout(noteTimer);
+    droneOsc.forEach(osc => osc.stop());
+    droneOsc = [];
+    document.querySelector('#play').textContent = 'Start listening';
+    document.querySelector('#randomize').disabled = true;
+  }
+  updateStatus();
+});
+
+document.querySelector('#randomize').addEventListener('click', () => {
+  scene = randomScene();
+  droneOsc[0].frequency.setTargetAtTime(frequency(scene.tonic), audio.currentTime, 0.6);
+  droneOsc[1].frequency.setTargetAtTime(frequency(scene.tonic + 7), audio.currentTime, 0.6);
+  updateStatus();
+});
+</script>
+</body>
+</html>
