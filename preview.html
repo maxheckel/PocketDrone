@@ -18,7 +18,7 @@
 </head>
 <body>
   <h1>Pocket Drone</h1>
-  <p>A browser sound sketch inspired by the Pico program. Start playback, then randomize the key, scale, tempo, and slow-moving drone.</p>
+  <p>Hear the randomized wave shapes, three-note drone, and sparse melody. Start playback, then randomize the whole scene.</p>
   <div class="controls">
     <button id="play">Start listening</button>
     <button id="randomize" class="secondary" disabled>Randomize</button>
@@ -34,7 +34,9 @@ let playing = false;
 let nextNote = 0;
 let noteTimer;
 let droneOsc = [];
+let droneLayers = [];
 let droneGain;
+let waveformNames = ['sine', 'triangle', 'sawtooth', 'square'];
 
 function randomScene() {
   return {
@@ -42,6 +44,8 @@ function randomScene() {
     mode: Math.floor(Math.random() * 2),
     bpm: 48 + Math.floor(Math.random() * 45),
     swellSeconds: 24 + Math.floor(Math.random() * 52),
+    droneShapes: Array.from({ length: 3 }, () => waveformNames[Math.floor(Math.random() * waveformNames.length)]),
+    leadShape: waveformNames[Math.floor(Math.random() * waveformNames.length)],
     nextAt: audio.currentTime + 0.15
   };
 }
@@ -52,15 +56,17 @@ function startDrone() {
   droneGain = audio.createGain();
   droneGain.gain.value = 0;
   droneGain.connect(audio.destination);
-  for (const [semitones, level] of [[0, 0.045], [7, 0.024]]) {
+  const third = scene.mode ? 3 : 4;
+  for (const [semitones, level] of [[0, 0.035], [7, 0.022], [12 + third, 0.014]]) {
     const osc = audio.createOscillator();
     const gain = audio.createGain();
-    osc.type = 'sine';
+    osc.type = scene.droneShapes[droneOsc.length];
     osc.frequency.value = frequency(scene.tonic + semitones);
     gain.gain.value = level;
     osc.connect(gain).connect(droneGain);
     osc.start();
     droneOsc.push(osc);
+    droneLayers.push(gain);
   }
   animateDrone();
 }
@@ -76,7 +82,7 @@ function animateDrone() {
 function pluck(midi, when, duration) {
   const osc = audio.createOscillator();
   const env = audio.createGain();
-  osc.type = 'sine';
+  osc.type = scene.leadShape;
   osc.frequency.value = frequency(midi);
   env.gain.setValueAtTime(0, when);
   env.gain.linearRampToValueAtTime(0.11, when + 0.025);
@@ -92,7 +98,7 @@ function schedule() {
   while (scene.nextAt < now + 0.12) {
     const beat = 60 / scene.bpm;
     // Leave more room between foreground pings for a calmer, sparser texture.
-    const duration = beat * (2 + Math.floor(Math.random() * 7)) / 2;
+    const duration = beat * (2 + Math.floor(Math.random() * 5));
     const scale = scaleOptions[scene.mode];
     const note = scene.tonic + 24 + 12 * Math.floor(Math.random() * 2) + scale[Math.floor(Math.random() * scale.length)];
     pluck(note, scene.nextAt, duration);
@@ -103,7 +109,7 @@ function schedule() {
 
 function updateStatus() {
   const modeName = scene.mode ? 'minor pentatonic' : 'major pentatonic';
-  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · drone swell ${scene.swellSeconds}s`;
+  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · swell ${scene.swellSeconds}s · drone ${scene.droneShapes.join(', ')} · melody ${scene.leadShape}`;
 }
 
 document.querySelector('#play').addEventListener('click', async () => {
@@ -120,6 +126,7 @@ document.querySelector('#play').addEventListener('click', async () => {
     clearTimeout(noteTimer);
     droneOsc.forEach(osc => osc.stop());
     droneOsc = [];
+    droneLayers = [];
     document.querySelector('#play').textContent = 'Start listening';
     document.querySelector('#randomize').disabled = true;
   }
@@ -130,6 +137,8 @@ document.querySelector('#randomize').addEventListener('click', () => {
   scene = randomScene();
   droneOsc[0].frequency.setTargetAtTime(frequency(scene.tonic), audio.currentTime, 0.6);
   droneOsc[1].frequency.setTargetAtTime(frequency(scene.tonic + 7), audio.currentTime, 0.6);
+  droneOsc[2].frequency.setTargetAtTime(frequency(scene.tonic + (scene.mode ? 15 : 16)), audio.currentTime, 0.6);
+  droneOsc.forEach((osc, index) => { osc.type = scene.droneShapes[index]; });
   updateStatus();
 });
 </script>

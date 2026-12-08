@@ -1,6 +1,6 @@
 # Pocket Drone
 
-A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap the button for a new tonic, major or minor pentatonic scale, tempo (48–92 BPM), and drone swell period (24–75 seconds). The low root and fifth breathe together while higher notes ring out at changing intervals. Each press fades the old scene out before the new one starts.
+A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap the button for a new tonic, major or minor pentatonic scale, tempo (48–92 BPM), drone swell period (24–75 seconds), and random oscillator shapes. Each drone layer and the foreground voice can use sine, triangle, sawtooth, or square waves. Higher notes arrive less often, while root, fifth, and third form a slowly breathing chord bed. Each press fades the old scene out before the new one starts.
 
 ## Assemble
 
@@ -19,7 +19,7 @@ The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word 
 
 ## Hear a closer preview on your computer
 
-Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`, then open the WAV in your usual audio player. The renderer follows the sketch's 32 kHz sample rate, wavetable oscillators, note envelopes, drone swell, and scene randomization. Add `--seed 7` to render a repeatable scene, or `--seconds 60` to change the duration. This renders the sketch's digital signal, while your computer's sound hardware still determines the final playback tone and volume. It does not verify the Pico upload or Audio Pack.
+Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`, then open the WAV in your usual audio player. The renderer follows the sketch's 32 kHz sample rate, wavetable oscillator shapes, note envelopes, drone swell, and scene randomization. Add `--seed 7` to render a repeatable scene, or `--seconds 60` to change the duration. This renders the sketch's digital signal, while your computer's sound hardware still determines the final playback tone and volume. It does not verify the Pico upload or Audio Pack.
 
 ## Bluetooth headphones
 

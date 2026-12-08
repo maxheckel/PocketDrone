@@ -38,8 +38,18 @@ def midi_hz(note):
 
 def render(path, seconds, seed):
     rng = random.Random(seed)
-    table = [round(32767 * math.sin(index * 2 * math.pi / 1024)) for index in range(1024)]
-    root, fifth, lead, swell = (Oscillator(table) for _ in range(4))
+    tables = [[] for _ in range(4)]
+    for index in range(1024):
+        phase = index / 1024
+        values = (
+            math.sin(phase * 2 * math.pi),
+            1 - 4 * abs(phase - 0.5),
+            2 * phase - 1,
+            1 if phase < 0.5 else -1,
+        )
+        for table, value in zip(tables, values):
+            table.append(round(32767 * value))
+    root, fifth, color, lead, swell = (Oscillator(tables[0]) for _ in range(5))
 
     tonic = 36 + rng.randrange(12)
     mode = rng.randrange(2)
@@ -48,6 +58,11 @@ def render(path, seconds, seed):
     swell_seconds = rng.randrange(24, 76)
     root.tune(midi_hz(tonic))
     fifth.tune(midi_hz(tonic + 7))
+    color.tune(midi_hz(tonic + (3 if mode else 4) + 12))
+    root.table = tables[rng.randrange(4)]
+    fifth.table = tables[rng.randrange(4)]
+    color.table = tables[rng.randrange(4)]
+    lead_shape = rng.randrange(4)
     swell.tune(1.0 / swell_seconds)
     swell.phase = 0xC0000000
 
@@ -65,9 +80,10 @@ def render(path, seconds, seed):
             if gain < 2048:
                 gain += 1
             if not remaining:
-                duration = beat * rng.randrange(1, 5) // 2
+                duration = beat * rng.randrange(4, 13) // 2
                 note = tonic + 24 + 12 * rng.randrange(2) + rng.choice(SCALES[mode])
                 lead.tune(midi_hz(note))
+                lead.table = tables[lead_shape]
                 remaining = duration
 
             attack = min(256, duration - remaining)
@@ -76,9 +92,10 @@ def render(path, seconds, seed):
             melody = c_div(melody * decay, 256)
             melody = c_div(melody * decay, 256)
             breath = (32768 + swell.sample()) // 256
-            drone = (c_div(root.sample(), 2) + c_div(fifth.sample(), 4))
+            drone = (c_div(root.sample(), 3) + c_div(fifth.sample(), 5)
+                     + c_div(color.sample(), 6))
             drone = c_div(drone * breath, 256)
-            sample = c_div(c_div(drone, 10) + c_div(melody, 12), 1)
+            sample = c_div(drone, 12) + c_div(melody, 16)
             sample = c_div(sample * gain, 2048)
             sample = max(-32768, min(32767, sample))
             chunk.extend(struct.pack("<h", sample))
