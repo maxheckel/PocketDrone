@@ -57,36 +57,13 @@ button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
     linear-gradient(180deg, #060a1185, transparent 14%, transparent 84%, #060a1170);
 }
 
-.display-tools {
+.visually-hidden {
   position: absolute;
-  z-index: 2;
-  inset: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .7rem;
-  padding: .85rem var(--gutter) .45rem;
-}
-
-.status {
-  display: inline-flex;
-  align-items: center;
-  gap: .65rem;
-  color: var(--muted);
-  font-size: .69rem;
-  letter-spacing: .14em;
-  text-transform: uppercase;
-}
-.status::before {
-  content: "";
-  width: .43rem;
-  height: .43rem;
-  background: #7f8b6d;
-}
-[data-playing="true"] .status { color: var(--acid); }
-[data-playing="true"] .status::before {
-  background: var(--acid);
-  box-shadow: 0 0 12px var(--ui-accent);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 canvas {

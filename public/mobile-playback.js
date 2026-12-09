@@ -5,7 +5,12 @@ function supportsMobilePlayback() {
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 }
 
+function yieldToPlaybackControls() {
+  return globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+}
+
 async function renderMobileTrack(scene) {
+  await yieldToPlaybackControls();
   const sampleRate = 32000;
   const barLength = scene.stepsPerBar * 30 / scene.bpm;
   const bars = Math.ceil(96 / barLength);
@@ -21,17 +26,27 @@ async function renderMobileTrack(scene) {
   });
   synth.startDrone(scene, 0);
   // Leave room for the last syllable and its caption before the loop starts over.
-  synth.schedule(scene, (frames - 1) / sampleRate, frames / sampleRate - 12);
+  const endAt = (frames - 1) / sampleRate;
+  const lastWordAt = frames / sampleRate - 12;
+  let deadline = performance.now() + 12;
+  for (let until = 4; until < endAt; until += 4) {
+    synth.schedule(scene, until, lastWordAt);
+    if (performance.now() >= deadline) {
+      await yieldToPlaybackControls();
+      deadline = performance.now() + 12;
+    }
+  }
+  synth.schedule(scene, endAt, lastWordAt);
   const rendered = await audio.startRendering();
   const samples = rendered.getChannelData(0);
   for (let frame = 0; frame < overlap; frame++) {
     const blend = frame / overlap;
     samples[frame] = samples[frames + frame] * (1 - blend) + samples[frame] * blend;
   }
-  return { scene, beats, words, ...encodeMobileTrack(samples.subarray(0, frames), sampleRate) };
+  return { scene, beats, words, ...await encodeMobileTrack(samples.subarray(0, frames), sampleRate) };
 }
 
-function encodeMobileTrack(samples, sampleRate) {
+async function encodeMobileTrack(samples, sampleRate) {
   const header = new DataView(new ArrayBuffer(44));
   function tag(at, name) {
     Array.from(name).forEach((character, index) => header.setUint8(at + index, character.charCodeAt(0)));
@@ -56,6 +71,7 @@ function encodeMobileTrack(samples, sampleRate) {
   const bassWeight = 1 - Math.exp(-2 * Math.PI * 145 / sampleRate);
   const midWeight = 1 - Math.exp(-2 * Math.PI * 2100 / sampleRate);
   let bass = 0, body = 0;
+  let deadline = performance.now() + 12;
   for (let start = 0; start < samples.length; start += windowLength) {
     const end = Math.min(start + windowLength, samples.length);
     let power = 0, low = 0, middle = 0, high = 0;
@@ -76,6 +92,10 @@ function encodeMobileTrack(samples, sampleRate) {
       middle: Math.min(1, Math.sqrt(middle / count) * 12),
       treble: Math.min(1, Math.sqrt(high / count) * 18)
     });
+    if (performance.now() >= deadline) {
+      await yieldToPlaybackControls();
+      deadline = performance.now() + 12;
+    }
   }
   return {
     url: URL.createObjectURL(new Blob([header.buffer, pcm.buffer], { type: 'audio/wav' })),
