@@ -63,9 +63,7 @@ let playing = false;
 let noteTimer;
 let mixOutput;
 let droneFrame;
-let droneOsc = [];
-let droneLayers = [];
-let droneGain;
+let droneBank;
 let wordGain;
 let waveformNames = ['sine', 'triangle', 'sawtooth', 'square'];
 const wordBank = [
@@ -197,7 +195,7 @@ const consonantFormants = {
   m: [250, 1000], n: [280, 1600], ng: [250, 2000]
 };
 const stopFrequencies = { b: 800, d: 2300, g: 1500, k: 1700, p: 950, t: 2900 };
-function randomMelody() {
+function randomMelody({ rootNote, shape, peak, attack, firstOctave, highestOctave }) {
   const count = Math.floor(Math.random() * 5);
   const starts = [0, 1, 2, 3, 4];
   const motifs = Array.from({ length: count }, () => {
@@ -209,9 +207,10 @@ function randomMelody() {
     spacings.push(2);
     return { degrees: [start, second, third, landing], spacings };
   });
-  const octave = 1 + Math.floor(Math.random() * 3);
+  const octave = firstOctave + Math.floor(Math.random() * (highestOctave - firstOctave + 1));
   return {
     motifs,
+    rootNote, shape, peak, attack, firstOctave, highestOctave,
     octave,
     phraseOctave: octave,
     nextMotif: 0,
@@ -221,19 +220,32 @@ function randomMelody() {
   };
 }
 
+function randomDrone(bpm, mode) {
+  const tempoBias = 1 + (bpm - 48) / 46;
+  const colorDegree = [1, 2, 4][Math.floor(Math.random() * 3)];
+  const intervals = [Math.random() < 1 / 3 ? 12 : 0, Math.random() < 0.25 ? 19 : 7,
+    12 + scaleOptions[mode][colorDegree]];
+  return intervals.map((interval, index) => ({
+    interval,
+    shape: waveformNames[Math.floor(Math.random() * waveformNames.length)],
+    period: [24, 20, 18][index] + Math.floor([52, 48, 40][index] * Math.random() ** tempoBias),
+    phase: Math.random(),
+    level: [18, 12, 8][index] / 1024
+  }));
+}
+
 function randomScene() {
   const bpm = 48 + Math.floor(Math.random() * (240 - 48 + 1));
-  const tempoBias = 1 + (bpm - 48) / 46;
-  const swellSeconds = 24 + Math.floor(52 * Math.pow(Math.random(), tempoBias));
+  const tonic = 36 + Math.floor(Math.random() * 12);
+  const mode = Math.floor(Math.random() * 2);
+  const leadShape = waveformNames[Math.floor(Math.random() * waveformNames.length)];
   return {
-    tonic: 36 + Math.floor(Math.random() * 12),
-    mode: Math.floor(Math.random() * 2),
-    bpm,
-    swellSeconds,
-    colorSwellSeconds: 18 + Math.floor(Math.random() * 25),
-    droneShapes: Array.from({ length: 3 }, () => waveformNames[Math.floor(Math.random() * waveformNames.length)]),
-    leadShape: waveformNames[Math.floor(Math.random() * waveformNames.length)],
-    melody: randomMelody(),
+    tonic, mode, bpm, leadShape,
+    drone: randomDrone(bpm, mode),
+    melody: randomMelody({ rootNote: tonic, shape: leadShape, peak: 0.055, attack: 0.025,
+      firstOctave: 1, highestOctave: 3 }),
+    bass: randomMelody({ rootNote: 30 + (tonic - 30) % 12, shape: Math.random() < 0.5 ? 'sine' : 'triangle',
+      peak: 0.062, attack: 0.016, firstOctave: 0, highestOctave: 0 }),
     drumSet: {
       kickHz: 55 + Math.random() * 45,
       snareHz: [130 + Math.random() * 90, 230 + Math.random() * 130],
@@ -248,11 +260,22 @@ function randomScene() {
 
 function frequency(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
 
+function wordPitches(tonic, mode) {
+  // Keep all three chord tones in the speaking octave from A2 through G-sharp 3.
+  const lowest = 45;
+  const chord = [0, mode ? 3 : 4, 7].map(interval => lowest + (tonic + interval + 12 - lowest) % 12);
+  const pick = Math.random();
+  const anchor = chord[pick < 0.6 ? 0 : pick < 0.8 ? 1 : 2];
+  const [low, middle, high] = [...chord].sort((a, b) => a - b);
+  const accent = anchor === middle ? (Math.random() < 0.5 ? low : high) : middle;
+  return { pitch: frequency(anchor), stressedPitch: frequency(accent) };
+}
+
 function speakWord(when, beatLength) {
   const entry = wordBank[Math.floor(Math.random() * wordBank.length)];
   wordGain?.disconnect();
   wordGain = audio.createGain();
-  wordGain.gain.value = 1;
+  wordGain.gain.value = 0.29;
   wordGain.connect(mixOutput);
   const voicePresence = audio.createBiquadFilter();
   voicePresence.type = 'peaking';
@@ -264,12 +287,8 @@ function speakWord(when, beatLength) {
   const stepsPerBeat = 8;
   const stepLength = beatLength / stepsPerBeat;
   let elapsedSteps = 0;
-  const scale = scaleOptions[scene.mode];
-  const scaleNote = scene.tonic + scale[Math.floor(Math.random() * scale.length)];
-  // Wrap the scale note into the octave starting at A2 for a lower speaking register.
-  const lowestVoiceNote = 45;
-  const voiceNote = lowestVoiceNote + (scaleNote + 12 - lowestVoiceNote) % 12;
-  const pitch = frequency(voiceNote);
+  const { pitch, stressedPitch } = wordPitches(scene.tonic, scene.mode);
+  const pitchAccent = entry.stressedVowel ?? entry.phonemes.findIndex(phoneme => vowelFormants[phoneme]);
   for (const [index, phoneme] of entry.phonemes.entries()) {
     const vowel = vowelFormants[phoneme];
     const formants = vowel || consonantFormants[phoneme];
@@ -292,7 +311,7 @@ function speakWord(when, beatLength) {
     let consonantFrequency = stopFrequency || 1600;
     if (breath) consonantFrequency = 530;
     if (fricative) consonantFrequency = (buzz ? 3100 : 4200) + Math.random() * 1000;
-    source.frequency.value = formants ? pitch : consonantFrequency;
+    source.frequency.value = formants ? (index === pitchAccent ? stressedPitch : pitch) : consonantFrequency;
     let peak = vowel ? 0.32 : formants ? 0.23 : fricative ? 0.14 : 0.13;
     if (breath) peak = 0.035;
     if (buzz) peak = 0.1;
@@ -373,43 +392,62 @@ function randomDrumBar() {
 }
 
 function startDrone() {
-  droneGain = audio.createGain();
-  droneGain.gain.value = 0;
-  droneGain.connect(mixOutput);
-  const third = scene.mode ? 3 : 4;
-  for (const [semitones, level] of [[0, 0.035], [7, 0.022], [12 + third, 0.014]]) {
-    const osc = audio.createOscillator();
+  const now = audio.currentTime;
+  if (droneBank) fadeDrone(droneBank, now, 0.6);
+  const output = audio.createGain();
+  output.gain.value = 0;
+  output.connect(mixOutput);
+  const layers = scene.drone.map(settings => {
     const gain = audio.createGain();
-    osc.type = scene.droneShapes[droneOsc.length];
-    osc.frequency.value = frequency(scene.tonic + semitones);
-    gain.gain.value = level;
-    osc.connect(gain).connect(droneGain);
-    osc.start();
-    droneOsc.push(osc);
-    droneLayers.push(gain);
-  }
+    gain.connect(output);
+    gain.gain.value = droneLevel(settings, 0);
+    const tones = settings.shape === 'sine' ? [['sine', 1]] : [['sine', 0.75], [settings.shape, 0.25]];
+    const sources = tones.map(([shape, weight]) => {
+      const osc = audio.createOscillator();
+      const blend = audio.createGain();
+      osc.type = shape;
+      osc.frequency.value = frequency(scene.tonic + settings.interval);
+      blend.gain.value = weight;
+      osc.connect(blend).connect(gain);
+      osc.start(now);
+      return osc;
+    });
+    return { ...settings, gain, sources };
+  });
+  droneBank = { output, layers, startsAt: now };
+  output.gain.setTargetAtTime(1, now, 0.6);
+  cancelAnimationFrame(droneFrame);
   animateDrone();
 }
 
+function fadeDrone(bank, now, fadeTime) {
+  bank.output.gain.setTargetAtTime(0, now, fadeTime);
+  const sources = bank.layers.flatMap(layer => layer.sources);
+  sources[0].onended = () => bank.output.disconnect();
+  for (const source of sources) source.stop(now + 6 * fadeTime);
+}
+
+function droneLevel(layer, elapsed) {
+  const swell = (1 + Math.sin(2 * Math.PI * (elapsed / layer.period + layer.phase))) / 2;
+  return layer.level * (48 + 208 * swell) / 256;
+}
+
 function animateDrone() {
-  if (!playing) return;
+  if (!playing || !droneBank) return;
   const now = audio.currentTime;
-  const swell = 0.48 + 0.32 * Math.sin(2 * Math.PI * now / scene.swellSeconds);
-  const colorSwell = 0.58 + 0.32 * Math.sin(2 * Math.PI * now / scene.colorSwellSeconds + Math.PI / 3);
-  droneGain.gain.setTargetAtTime(1, now, 2.5);
-  droneLayers[0].gain.setTargetAtTime(0.035 * swell, now, 2.5);
-  droneLayers[1].gain.setTargetAtTime(0.022 * swell, now, 2.5);
-  droneLayers[2].gain.setTargetAtTime(0.014 * colorSwell, now, 2.5);
+  for (const layer of droneBank.layers) {
+    layer.gain.gain.setTargetAtTime(droneLevel(layer, now - droneBank.startsAt), now, 0.4);
+  }
   droneFrame = requestAnimationFrame(animateDrone);
 }
 
-function pluck(midi, when, duration) {
+function pluck(midi, when, duration, voice) {
   const osc = audio.createOscillator();
   const env = audio.createGain();
-  osc.type = scene.leadShape;
+  osc.type = voice.shape;
   osc.frequency.value = frequency(midi);
   env.gain.setValueAtTime(0, when);
-  env.gain.linearRampToValueAtTime(0.055, when + Math.min(0.025, duration * 0.2));
+  env.gain.linearRampToValueAtTime(voice.peak, when + Math.min(voice.attack, duration * 0.2));
   env.gain.exponentialRampToValueAtTime(0.001, when + duration * 0.88);
   env.gain.linearRampToValueAtTime(0, when + duration);
   osc.connect(env).connect(mixOutput);
@@ -417,19 +455,19 @@ function pluck(midi, when, duration) {
   osc.stop(when + duration);
 }
 
-function playLeadNote(degree, octave, spacing, when, stepLength) {
-  const note = scene.tonic + 12 * octave + scaleOptions[scene.mode][degree];
-  pluck(note, when, Math.min(0.7, stepLength * spacing * 7 / 8));
+function playMelodyNote(voice, degree, octave, spacing, when, stepLength) {
+  const note = voice.rootNote + 12 * octave + scaleOptions[scene.mode][degree];
+  pluck(note, when, Math.min(0.7, stepLength * spacing * 7 / 8), voice);
 }
 
-function playMelodyStep(when, stepLength, accented) {
-  const melody = scene.melody;
+function playMelodyStep(melody, when, stepLength, accented) {
   const count = melody.motifs.length;
   if (melody.stepsUntilNote > 0) --melody.stepsUntilNote;
   if (!count || (melody.index === 0 && melody.stepsUntilNote > 2)) {
     if (melody.stepsUntilBlip > 0) --melody.stepsUntilBlip;
     if (accented && melody.stepsUntilBlip === 0) {
-      playLeadNote(Math.floor(Math.random() * 5), 1 + Math.floor(Math.random() * 3), 2, when, stepLength);
+      const octave = melody.firstOctave + Math.floor(Math.random() * (melody.highestOctave - melody.firstOctave + 1));
+      playMelodyNote(melody, Math.floor(Math.random() * 5), octave, 2, when, stepLength);
       const delayHalfSeconds = count ? 3 + Math.floor(Math.random() * 4) : 2 * (2 + Math.floor(Math.random() * 3));
       melody.stepsUntilBlip = 1 + Math.floor(delayHalfSeconds * scene.bpm / 60);
     }
@@ -437,7 +475,7 @@ function playMelodyStep(when, stepLength, accented) {
   if (!count || melody.stepsUntilNote > 0 || (melody.index === 0 && !accented)) return;
   const motif = melody.motifs[melody.nextMotif];
   const spacing = motif.spacings[melody.index];
-  playLeadNote(motif.degrees[melody.index], melody.phraseOctave, spacing, when, stepLength);
+  playMelodyNote(melody, motif.degrees[melody.index], melody.phraseOctave, spacing, when, stepLength);
   if (++melody.index < motif.degrees.length) {
     melody.stepsUntilNote = spacing;
     return;
@@ -447,7 +485,9 @@ function playMelodyStep(when, stepLength, accented) {
   melody.stepsUntilNote = 4 + Math.floor((5 + Math.floor(Math.random() * 7)) * scene.bpm / 30);
   melody.stepsUntilBlip = 2 + Math.floor(Math.random() * 3);
   melody.phraseOctave = melody.octave;
-  if (Math.random() < 0.25) melody.phraseOctave += melody.octave === 3 ? -1 : 1;
+  if (melody.firstOctave < melody.highestOctave && Math.random() < 0.25) {
+    melody.phraseOctave += melody.octave === melody.highestOctave ? -1 : 1;
+  }
 }
 
 function tonalDrum(when, duration, level, frequencies, type, cutoff) {
@@ -493,7 +533,8 @@ function playBeat(when, index, beatLength) {
   if (hasSnare) {
     tonalDrum(when, Math.min(0.16, stepLength), 0.09, scene.drumSet.snareHz, 'triangle', 900);
   }
-  playMelodyStep(when, stepLength, hasKick || hasSnare);
+  playMelodyStep(scene.melody, when, stepLength, hasKick || hasSnare);
+  playMelodyStep(scene.bass, when, stepLength, hasKick || hasSnare);
   if (scene.drumPattern.hats[position]) {
     tonalDrum(when, 0.035, position % 2 === 0 ? 0.02 : 0.013,
       scene.drumSet.hatHz, 'square', 5000);
@@ -548,9 +589,8 @@ playButton.addEventListener('click', async () => {
     clearTimeout(noteTimer);
     cancelAnimationFrame(droneFrame);
     stopWord();
-    droneOsc.forEach(osc => osc.stop());
-    droneOsc = [];
-    droneLayers = [];
+    if (droneBank) fadeDrone(droneBank, audio.currentTime, 0.009);
+    droneBank = undefined;
     const previousOutput = mixOutput;
     previousOutput.gain.setTargetAtTime(0, audio.currentTime, 0.009);
     setTimeout(() => previousOutput.disconnect(), 60);
@@ -565,10 +605,7 @@ playButton.addEventListener('click', async () => {
 randomizeButton.addEventListener('click', () => {
   stopWord();
   scene = randomScene();
-  droneOsc[0].frequency.setTargetAtTime(frequency(scene.tonic), audio.currentTime, 0.6);
-  droneOsc[1].frequency.setTargetAtTime(frequency(scene.tonic + 7), audio.currentTime, 0.6);
-  droneOsc[2].frequency.setTargetAtTime(frequency(scene.tonic + (scene.mode ? 15 : 16)), audio.currentTime, 0.6);
-  droneOsc.forEach((osc, index) => { osc.type = scene.droneShapes[index]; });
+  startDrone();
   updateSceneDisplay();
 });
 </script>
