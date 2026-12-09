@@ -13,6 +13,7 @@
     button { border: 0; border-radius: 999px; padding: 14px 22px; font: inherit; font-weight: 650; cursor: pointer; background: #d4e88f; color: #17200f; }
     button.secondary { background: #303b31; color: #eef1df; }
     #status { min-height: 1.5em; color: #d4e88f; }
+    #spoken-word { min-height: 1.2em; margin: 1.5rem 0; color: #d4e88f; font-size: clamp(2rem, 8vw, 4rem); font-weight: 650; letter-spacing: -.04em; }
     .note { font-size: .9rem; color: #8e9b89; }
   </style>
 </head>
@@ -23,6 +24,7 @@
     <button id="play">Start listening</button>
     <button id="randomize" class="secondary" disabled>Randomize</button>
   </div>
+  <p id="spoken-word" aria-live="polite">Words will appear here.</p>
   <p id="status" aria-live="polite">Audio starts only after you press Start listening.</p>
   <p class="note">This previews the musical idea. It does not compile or emulate the Pico, audio pack, or headphone output.</p>
 <script>
@@ -36,7 +38,37 @@ let noteTimer;
 let droneOsc = [];
 let droneLayers = [];
 let droneGain;
+let wordGain;
 let waveformNames = ['sine', 'triangle', 'sawtooth', 'square'];
+const wordBank = [
+  { word: 'horizon', phonemes: ['h', 'schwa', 'r', 'eye', 'z', 'schwa', 'n'], stressedVowel: 3 },
+  { word: 'interplay', phonemes: ['ih', 'n', 't', 'er', 'p', 'l', 'ay'] },
+  { word: 'becoming', phonemes: ['b', 'ih', 'k', 'uh', 'm', 'ih', 'ng'] },
+  { word: 'silence', phonemes: ['s', 'eye', 'l', 'uh', 'n', 's'] },
+  { word: 'wonder', phonemes: ['w', 'uh', 'n', 'd', 'er'], stressedVowel: 1 },
+  { word: 'luminous', phonemes: ['l', 'oo', 'm', 'ih', 'n', 'uh', 's'] },
+  { word: 'threshold', phonemes: ['th', 'r', 'eh', 'sh', 'oh', 'l', 'd'] },
+  { word: 'elsewhere', phonemes: ['eh', 'l', 's', 'w', 'eh', 'r'] },
+  { word: 'resonance', phonemes: ['r', 'eh', 'z', 'uh', 'n', 'uh', 'n', 's'] },
+  { word: 'infinity', phonemes: ['ih', 'n', 'f', 'ih', 'n', 'ih', 't', 'ee'] },
+  { word: 'ephemeral', phonemes: ['eh', 'f', 'uh', 'm', 'er', 'uh', 'l'] },
+  { word: 'remember', phonemes: ['r', 'ih', 'm', 'eh', 'm', 'b', 'er'] },
+  { word: 'stillness', phonemes: ['s', 't', 'ih', 'l', 'n', 'eh', 's'] },
+  { word: 'transcendence', phonemes: ['t', 'r', 'ae', 'n', 's', 'eh', 'n', 's'] },
+  { word: 'tenderness', phonemes: ['t', 'eh', 'n', 'd', 'er', 'n', 'eh', 's'] },
+  { word: 'possibility', phonemes: ['p', 'uh', 's', 'ih', 'b', 'ih', 'l', 'ih', 't', 'ee'] }
+];
+const vowelFormants = {
+  ee: [300, 2200, 3000], ih: [400, 1900, 2600], eh: [530, 1750, 2500],
+  ae: [700, 1500, 2500], uh: [600, 1200, 2400], er: [450, 1250, 1550],
+  ah: [800, 1200, 2600], oh: [500, 900, 2500], oo: [350, 800, 2200],
+  schwa: [470, 1420, 2440], eye: [800, 1200, 2600], ay: [550, 1800, 2700]
+};
+const consonantFormants = {
+  w: [280, 650, 2200], l: [360, 1250, 2650], r: [330, 1150, 1550],
+  m: [250, 1000], n: [280, 1600], ng: [250, 2000]
+};
+const stopFrequencies = { b: 800, d: 2300, g: 1500, k: 1700, p: 950, t: 2900 };
 
 function randomScene() {
   const bpm = 48 + Math.floor(Math.random() * 93);
@@ -57,11 +89,131 @@ function randomScene() {
     },
     nextBeatAt: audio.currentTime + 0.15,
     drumStep: 0,
-    drumPattern: randomDrumBar()
+    drumPattern: randomDrumBar(),
+    beatsUntilWord: 9 // Count the starting beat, then wait two full bars.
   };
 }
 
 function frequency(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
+
+function speakWord(when, beatLength) {
+  const entry = wordBank[Math.floor(Math.random() * wordBank.length)];
+  wordGain?.disconnect();
+  wordGain = audio.createGain();
+  wordGain.gain.value = 1;
+  wordGain.connect(audio.destination);
+  const voicePresence = audio.createBiquadFilter();
+  voicePresence.type = 'peaking';
+  voicePresence.frequency.value = 1700;
+  voicePresence.Q.value = 1;
+  voicePresence.gain.value = 2.5;
+  voicePresence.connect(wordGain);
+  const speakingScene = scene;
+  setTimeout(() => {
+    if (playing && scene === speakingScene) {
+      scene.lastWord = entry.word;
+      document.querySelector('#spoken-word').textContent = entry.word;
+    }
+  }, (when - audio.currentTime) * 1000);
+  // Eight subdivisions per quarter note give short consonants their own slot.
+  const stepsPerBeat = 8;
+  const stepLength = beatLength / stepsPerBeat;
+  let elapsedSteps = 0;
+  const scale = scaleOptions[scene.mode];
+  const scaleNote = scene.tonic + scale[Math.floor(Math.random() * scale.length)];
+  // Wrap the scale note into the octave starting at A2 for a lower speaking register.
+  const lowestVoiceNote = 45;
+  const voiceNote = lowestVoiceNote + (scaleNote + 12 - lowestVoiceNote) % 12;
+  const pitch = frequency(voiceNote);
+  for (const [index, phoneme] of entry.phonemes.entries()) {
+    const vowel = vowelFormants[phoneme];
+    const formants = vowel || consonantFormants[phoneme];
+    const breath = phoneme === 'h';
+    const buzz = phoneme === 'z';
+    const fricative = ['f', 's', 'sh', 'th', 'z'].includes(phoneme);
+    const stopFrequency = stopFrequencies[phoneme];
+    let phonemeSteps = stopFrequency ? 1 : breath ? 2 : 3;
+    if (vowel) {
+      phonemeSteps = entry.stressedVowel === undefined ? 4 : entry.stressedVowel === index ? 5 : 3;
+    }
+    const at = when + elapsedSteps * stepLength;
+    const duration = phonemeSteps * stepLength;
+    elapsedSteps += phonemeSteps;
+
+    const source = audio.createOscillator();
+    const envelope = audio.createGain();
+    const nextVowel = vowelFormants[entry.phonemes[index + 1]];
+    source.type = formants ? 'sawtooth' : breath ? 'triangle' : 'square';
+    let consonantFrequency = stopFrequency || 1600;
+    if (breath) consonantFrequency = 530;
+    if (fricative) consonantFrequency = (buzz ? 3100 : 4200) + Math.random() * 1000;
+    source.frequency.value = formants ? pitch : consonantFrequency;
+    let peak = vowel ? 0.32 : formants ? 0.23 : fricative ? 0.14 : 0.13;
+    if (breath) peak = 0.035;
+    if (buzz) peak = 0.1;
+    if (index === entry.stressedVowel) peak = 0.36;
+    const onsetAt = at + (stopFrequency && index > 0 ? duration * 0.3 : 0);
+    const endAt = at + duration;
+    envelope.gain.setValueAtTime(0, onsetAt);
+    envelope.gain.linearRampToValueAtTime(peak, onsetAt + Math.min(0.014, duration * 0.1));
+    envelope.gain.linearRampToValueAtTime(peak * 0.72, endAt - Math.min(0.022, duration * 0.25));
+    envelope.gain.linearRampToValueAtTime(0, endAt);
+    if (formants) {
+      formants.forEach((center, band) => {
+        const filter = audio.createBiquadFilter();
+        const bandGain = audio.createGain();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(center, at);
+        if (phoneme === 'w' && nextVowel) {
+          filter.frequency.linearRampToValueAtTime((center + nextVowel[band]) / 2, endAt);
+        }
+        if (phoneme === 'eye') {
+          filter.frequency.setValueAtTime(center, at + duration * 0.35);
+          filter.frequency.linearRampToValueAtTime(vowelFormants.ih[band], at + duration * 0.9);
+        }
+        filter.Q.value = vowel ? [4, 5, 4][band] : 2.5;
+        bandGain.gain.value = [1, 0.85, 0.35][band];
+        source.connect(filter).connect(bandGain).connect(envelope);
+      });
+    } else {
+      const filter = audio.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = breath ? nextVowel?.[1] ?? 1400 : consonantFrequency;
+      filter.Q.value = breath ? 0.6 : fricative ? 0.8 : 1.3;
+      source.connect(filter).connect(envelope);
+      if (breath) {
+        for (const frequency of [829, 1193, 1687, 2179]) {
+          const overtone = audio.createOscillator();
+          overtone.type = 'triangle';
+          overtone.frequency.value = frequency;
+          overtone.connect(filter);
+          overtone.start(onsetAt);
+          overtone.stop(endAt);
+        }
+      }
+      if (buzz) {
+        const voicing = audio.createOscillator();
+        const voicingFilter = audio.createBiquadFilter();
+        voicing.type = 'sawtooth';
+        voicing.frequency.value = pitch;
+        voicingFilter.type = 'lowpass';
+        voicingFilter.frequency.value = 720;
+        voicing.connect(voicingFilter).connect(envelope);
+        voicing.start(onsetAt);
+        voicing.stop(endAt);
+      }
+    }
+    envelope.connect(voicePresence);
+    source.start(onsetAt);
+    source.stop(endAt);
+  }
+  return Math.ceil(elapsedSteps / stepsPerBeat) + 1;
+}
+
+function stopWord() {
+  wordGain?.disconnect();
+  wordGain = null;
+}
 
 function randomDrumBar() {
   const kicks = Array.from({ length: 8 }, (_, step) => step === 0 || Math.random() < (step % 2 ? 0.16 : 0.42));
@@ -172,19 +324,24 @@ function playBeat(when, index) {
 function schedule() {
   if (!playing) return;
   const now = audio.currentTime;
-  const beatLength = 30 / scene.bpm;
+  const beatLength = 60 / scene.bpm;
   while (scene.nextBeatAt < now + 0.12) {
     playBeat(scene.nextBeatAt, scene.drumStep);
+    if (scene.drumStep % 2 === 0 && --scene.beatsUntilWord === 0) {
+      const gapBeats = Math.ceil((18 + Math.random() * 12) / beatLength);
+      const beatsWithRoomForWord = scene.nextBeatAt >= now ? speakWord(scene.nextBeatAt, beatLength) : 0;
+      scene.beatsUntilWord = Math.max(gapBeats, beatsWithRoomForWord);
+    }
     scene.drumStep = (scene.drumStep + 1) % 8;
     if (scene.drumStep === 0) scene.drumPattern = randomDrumBar();
-    scene.nextBeatAt += beatLength;
+    scene.nextBeatAt += beatLength / 2;
   }
   noteTimer = setTimeout(schedule, 40);
 }
 
 function updateStatus() {
   const modeName = scene.mode ? 'minor pentatonic' : 'major pentatonic';
-  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · swells ${scene.swellSeconds}s / ${scene.colorSwellSeconds}s · drone ${scene.droneShapes.join(', ')} · melody ${scene.leadShape} · randomized drums`;
+  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · swells ${scene.swellSeconds}s / ${scene.colorSwellSeconds}s · drone ${scene.droneShapes.join(', ')} · melody ${scene.leadShape} · randomized drums${scene.lastWord ? ` · voice: ${scene.lastWord}` : ''}`;
 }
 
 document.querySelector('#play').addEventListener('click', async () => {
@@ -199,6 +356,7 @@ document.querySelector('#play').addEventListener('click', async () => {
   } else {
     playing = false;
     clearTimeout(noteTimer);
+    stopWord();
     droneOsc.forEach(osc => osc.stop());
     droneOsc = [];
     droneLayers = [];
@@ -209,6 +367,7 @@ document.querySelector('#play').addEventListener('click', async () => {
 });
 
 document.querySelector('#randomize').addEventListener('click', () => {
+  stopWord();
   scene = randomScene();
   droneOsc[0].frequency.setTargetAtTime(frequency(scene.tonic), audio.currentTime, 0.6);
   droneOsc[1].frequency.setTargetAtTime(frequency(scene.tonic + 7), audio.currentTime, 0.6);
