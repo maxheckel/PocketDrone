@@ -19,6 +19,10 @@ Install **Raspberry Pi Pico/RP2040/RP2350** by Earle F. Philhower in Boards Mana
 
 The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word select and GP22 active-low mute. An existing audio shield may be reusable depending on its interface, signal voltage and headphone output. Identify its model before connecting it.
 
+## Web preview
+
+Open `public/index.html` in your browser. For Laravel Forge, use an HTML site with `/public` as the web directory.
+
 ## Hear a closer preview on your computer
 
 Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`, then open the WAV in your usual audio player. The renderer follows the sketch's 32 kHz sample rate, wavetable oscillator shapes, note envelopes, drone swell, and scene randomization. Add `--seed 7` to render a repeatable scene, or `--seconds 60` to change the duration. This renders the sketch's digital signal, while your computer's sound hardware still determines the final playback tone and volume. It does not verify the Pico upload or Audio Pack.
