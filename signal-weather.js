@@ -56,7 +56,10 @@ function makeCloud(width, height, palette, random) {
       right = Math.max(right, Math.ceil(puff.x + span));
     }
     if (right <= left) continue;
-    ctx.fillStyle = row < height * 0.57 ? palette.far : palette.sky;
+    const aboveShadow = row < height * 0.57;
+    ctx.fillStyle = palette.daylight
+      ? (aboveShadow ? '#f5fcff' : '#c0dff1')
+      : (aboveShadow ? palette.far : palette.sky);
     ctx.fillRect(left, row, right - left, 1);
     if (row % 3 === 0 && row > height * 0.43) {
       ctx.fillStyle = palette.haze + '55';
@@ -64,6 +67,26 @@ function makeCloud(width, height, palette, random) {
     }
   }
   return layer;
+}
+
+function drawWaterImpact(ctx, drop, x, progress, rain) {
+  const { impactY: y, depth } = drop;
+  if (rain) {
+    const radius = 1 + Math.floor(progress * (2 + depth * 5));
+    const edge = Math.max(0, Math.floor(radius * 0.27));
+    ctx.globalAlpha = (0.25 + depth * 0.32) * (1 - progress);
+    ctx.fillRect(x - radius, y, 2, 1);
+    ctx.fillRect(x + radius - 1, y, 2, 1);
+    ctx.fillRect(x - Math.floor(radius / 2), y + edge, radius, 1);
+    if (progress < 0.23 && depth > 0.37) {
+      ctx.fillRect(x, y - 2, 1, 2);
+      ctx.fillRect(x - 1, y - 1, 3, 1);
+    }
+  } else {
+    ctx.globalAlpha = (0.35 + depth * 0.4) * (1 - progress);
+    ctx.fillRect(x - 1, y, depth > 0.35 ? 3 : 2, 1);
+    if (progress < 0.28 && depth > 0.55) ctx.fillRect(x, y - 1, 1, 1);
+  }
 }
 
 function createWeatherView(width, height, horizon, palette, weather, random) {
@@ -76,18 +99,26 @@ function createWeatherView(width, height, horizon, palette, weather, random) {
       y: Math.round(horizon * (0.09 + random() * 0.73)),
       speed: 2.5 + random() * 6,
       depth: index % 2,
-      opacity: weather.cloudOpacity * (0.62 + random() * 0.38)
+      opacity: (palette.daylight ? 0.88 : weather.cloudOpacity) * (0.62 + random() * 0.38)
     };
   });
   const rain = weather.description === 'rain';
   const snow = weather.description === 'snow';
-  const particles = Array.from({ length: rain ? width : snow ? Math.floor(width * 0.55) : 0 }, () => ({
-    x: random() * width,
-    y: random() * height,
-    speed: random(),
-    phase: random() * 6.28
-  }));
-  const fog = weather.description === 'fog' ? cityLayer(width, height) : null;
+  const particleCount = rain ? width : snow ? Math.floor(width * 0.55) : 0;
+  const particles = Array.from({ length: particleCount }, () => {
+    const depth = random() * 0.98;
+    const x = random() * width;
+    const impactY = Math.min(height - 1, Math.round(horizon + depth * (height - horizon)));
+    const size = random();
+    const speed = rain ? 105 + size * 42 : 9 + size * 16;
+    const fallTime = impactY / speed;
+    const impactTime = rain ? 0.4 + depth * 0.15 : 0.55;
+    const cycle = fallTime + impactTime;
+    return { x, impactY, depth, size, speed, fallTime, impactTime, cycle, start: random() * cycle, sway: random() * Math.PI * 2 };
+  });
+  const wrapX = x => ((x % width + width) % width);
+  const fogDrift = 4;
+  const fog = weather.description === 'fog' ? cityLayer(width + fogDrift * 2, height) : null;
   if (fog) {
     const ctx = fog.getContext('2d');
     const veil = ctx.createLinearGradient(0, horizon * 0.69, 0, horizon * 1.15);
@@ -95,11 +126,11 @@ function createWeatherView(width, height, horizon, palette, weather, random) {
     veil.addColorStop(0.54, palette.voice + '47');
     veil.addColorStop(1, palette.voice + '00');
     ctx.fillStyle = veil;
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, fog.width, height);
     ctx.fillStyle = palette.voice + '21';
     for (let y = Math.round(horizon * 0.8); y < horizon * 1.1; y += 3) {
-      const span = width * (0.2 + random() * 0.65);
-      ctx.fillRect(random() * (width - span), y, span, 1);
+      const span = fog.width * (0.2 + random() * 0.65);
+      ctx.fillRect(random() * (fog.width - span), y, span, 1);
     }
   }
 
@@ -115,22 +146,31 @@ function createWeatherView(width, height, horizon, palette, weather, random) {
       }
       ctx.globalAlpha = 1;
     },
-    drawAir(ctx, time, bass) {
-      if (fog) ctx.drawImage(fog, Math.round(Math.sin(time * 0.21) * 4), 0);
+    drawAir(ctx, time, bass, scrollSpeed) {
+      if (fog) ctx.drawImage(fog, Math.round(Math.sin(time * 0.21) * fogDrift) - fogDrift, 0);
       ctx.fillStyle = palette.voice;
       for (const particle of particles) {
-        const y = Math.floor((particle.y + time * (rain ? 105 + particle.speed * 42 : 9 + particle.speed * 16)) % height);
-        const drift = rain ? -y * 0.46 : Math.sin(time * 0.54 + particle.phase) * 7;
-        const x = Math.floor(((particle.x + drift) % width + width) % width);
-        ctx.globalAlpha = rain ? 0.15 + particle.speed * 0.24 + bass * 0.1 : 0.24 + particle.speed * 0.55;
+        const phase = (particle.start + time) % particle.cycle;
+        if (phase >= particle.fallTime) {
+          const age = phase - particle.fallTime;
+          const landingX = wrapX(particle.x - (time - age) * scrollSpeed);
+          const x = Math.round(landingX - age * scrollSpeed);
+          drawWaterImpact(ctx, particle, x, age / particle.impactTime, rain);
+          continue;
+        }
+        const y = Math.floor(phase * particle.speed);
+        const remaining = particle.impactY - y;
+        const drift = rain ? remaining * 0.46 : (Math.sin(remaining * 0.05 + particle.sway) - Math.sin(particle.sway)) * 5;
+        const x = wrapX(Math.round(particle.x + drift - time * scrollSpeed));
+        ctx.globalAlpha = rain ? 0.15 + particle.size * 0.24 + bass * 0.1 : 0.24 + particle.size * 0.55;
         if (rain) {
-          const length = 3 + Math.floor(particle.speed * 6);
-          for (let offset = 0; offset < length; offset++) {
-            ctx.fillRect(x - Math.floor(offset / 2), y + offset, 1, 1);
+          const length = 3 + Math.floor(particle.size * 6);
+          for (let offset = 0; offset < Math.min(remaining, length); offset++) {
+            ctx.fillRect(wrapX(x - Math.floor(offset / 2)), y + offset, 1, 1);
           }
         } else {
-          const size = particle.speed > 0.76 ? 2 : 1;
-          ctx.fillRect(x, y, size, size);
+          const size = particle.size > 0.76 ? 2 : 1;
+          ctx.fillRect(x, y, size, Math.min(remaining, size));
         }
       }
       ctx.globalAlpha = 1;

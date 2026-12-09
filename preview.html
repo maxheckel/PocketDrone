@@ -14,30 +14,34 @@
         <span id="status" class="status" role="status">Standby</span>
       </div>
       <canvas id="visualizer" aria-label="Audio-reactive pixel-art landscape" role="img"></canvas>
-      <p id="spoken-word" class="word" aria-label="Spoken word" aria-live="polite"></p>
     </section>
-    <div class="controls">
+    <p id="spoken-word" class="word" aria-label="Spoken word" aria-live="polite"></p>
+    <div class="controls" role="group" aria-label="Playback controls">
       <div class="transport">
         <button id="play" class="play" type="button">
-          <span class="play-icon" aria-hidden="true"></span><span id="play-label">Play</span>
+          <span class="transport-icon" aria-hidden="true"><span class="play-icon"></span></span>
+          <span id="play-label">Play</span>
         </button>
         <button id="randomize" class="randomize" type="button" disabled>
-          <span aria-hidden="true">↻</span> Randomize
+          <span class="transport-icon randomize-icon" aria-hidden="true">↻</span>
+          <span>Randomize</span>
         </button>
       </div>
-      <div class="meter-row" role="group" aria-label="Output level">
-        <div id="level-meter" class="level-meter" aria-hidden="true"></div>
-        <span id="level-value" aria-label="Output level in decibels relative to full scale">−∞ dBFS</span>
+      <div class="meter-row">
+        <div class="meter-readout" aria-hidden="true"><span>Output</span><span id="level-value">−∞ dBFS</span></div>
+        <div id="level-meter" class="level-meter" role="meter" aria-label="Output level"
+          aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60" aria-valuetext="Silent"></div>
       </div>
       <dl class="scene">
-        <div><dt>Tempo</dt><dd><span id="scene-tempo">—</span> <small>BPM</small></dd></div>
-        <div><dt>Key</dt><dd id="scene-key">—</dd></div>
+        <div><dt>BPM</dt><dd id="scene-tempo">—</dd></div>
+        <div><dt>Key</dt><dd><span id="scene-key">—</span><small id="scene-mode"></small></dd></div>
       </dl>
     </div>
   </main>
 <script src="signal-city.js"></script>
 <script src="signal-weather.js"></script>
 <script src="signal-terrain.js"></script>
+<script src="signal-moon.js"></script>
 <script src="visualizer.js"></script>
 <script>
 const audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -194,7 +198,7 @@ const consonantFormants = {
 const stopFrequencies = { b: 800, d: 2300, g: 1500, k: 1700, p: 950, t: 2900 };
 
 function randomScene() {
-  const bpm = 48 + Math.floor(Math.random() * 93);
+  const bpm = 48 + Math.floor(Math.random() * (240 - 48 + 1));
   const tempoBias = 1 + (bpm - 48) / 46;
   const swellSeconds = 24 + Math.floor(52 * Math.pow(Math.random(), tempoBias));
   return {
@@ -409,30 +413,31 @@ function tonalDrum(when, duration, level, frequencies, type, cutoff) {
   }
 }
 
-function kick(when, baseFrequency) {
+function kick(when, baseFrequency, stepLength) {
+  const duration = Math.min(0.23, stepLength);
   const osc = audio.createOscillator();
   const env = audio.createGain();
   osc.type = 'sine';
   osc.frequency.setValueAtTime(baseFrequency * 1.6, when);
-  osc.frequency.exponentialRampToValueAtTime(baseFrequency * 0.65, when + 0.13);
+  osc.frequency.exponentialRampToValueAtTime(baseFrequency * 0.65, when + duration * (0.13 / 0.23));
   env.gain.setValueAtTime(0.24, when);
-  env.gain.exponentialRampToValueAtTime(0.001, when + 0.22);
+  env.gain.exponentialRampToValueAtTime(0.001, when + duration * (0.22 / 0.23));
   osc.connect(env).connect(mixOutput);
   osc.start(when);
-  osc.stop(when + 0.23);
+  osc.stop(when + duration);
 }
 
-function playBeat(when, index) {
+function playBeat(when, index, beatLength) {
   const position = index % 8;
+  const stepLength = beatLength / 2;
   const hasKick = scene.drumPattern.kicks[position];
   const hasSnare = scene.drumPattern.snares[position];
-  if (hasKick) kick(when, scene.drumSet.kickHz);
+  if (hasKick) kick(when, scene.drumSet.kickHz, stepLength);
   if (hasSnare) {
-    tonalDrum(when, 0.16, 0.09, scene.drumSet.snareHz, 'triangle', 900);
+    tonalDrum(when, Math.min(0.16, stepLength), 0.09, scene.drumSet.snareHz, 'triangle', 900);
   }
   if ((hasKick || hasSnare) && Math.random() < 0.58) {
-    const beat = 60 / scene.bpm;
-    const duration = beat * (2 + Math.floor(Math.random() * 5));
+    const duration = beatLength * (2 + Math.floor(Math.random() * 5));
     const scale = scaleOptions[scene.mode];
     const note = scene.tonic + 12 * (1 + Math.floor(Math.random() * 3)) + scale[Math.floor(Math.random() * scale.length)];
     pluck(note, when, duration);
@@ -448,7 +453,7 @@ function schedule() {
   const now = audio.currentTime;
   const beatLength = 60 / scene.bpm;
   while (scene.nextBeatAt < now + 0.12) {
-    playBeat(scene.nextBeatAt, scene.drumStep);
+    playBeat(scene.nextBeatAt, scene.drumStep, beatLength);
     if (scene.drumStep % 2 === 0 && --scene.beatsUntilWord === 0) {
       const gapBeats = Math.ceil((18 + Math.random() * 12) / beatLength);
       const beatsWithRoomForWord = scene.nextBeatAt >= now ? speakWord(scene.nextBeatAt, beatLength) : 0;
@@ -463,7 +468,8 @@ function schedule() {
 
 function updateSceneDisplay() {
   document.querySelector('#scene-tempo').textContent = scene.bpm;
-  document.querySelector('#scene-key').textContent = names[scene.tonic % 12] + (scene.mode ? ' MIN' : ' MAJ');
+  document.querySelector('#scene-key').textContent = names[scene.tonic % 12];
+  document.querySelector('#scene-mode').textContent = scene.mode ? 'MIN' : 'MAJ';
   monitor.setWord('');
   monitor.setScene(scene);
 }

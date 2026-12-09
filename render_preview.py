@@ -64,7 +64,7 @@ def render(path, seconds, seed):
 
     tonic = 36 + rng.randrange(12)
     mode = rng.randrange(2)
-    bpm = rng.randrange(48, 141)
+    bpm = rng.randrange(48, 241)
     beat = RATE * 60 // bpm
     tempo_bias = 1 + (bpm - 48) / 46
     swell_seconds = 24 + int(52 * rng.random() ** tempo_bias)
@@ -95,8 +95,8 @@ def render(path, seconds, seed):
     beat_remaining = 0
     drum_step = 0
     kick_remaining = snare_remaining = hat_remaining = 0
-    kick_length = RATE // 5
-    snare_length = RATE * 16 // 100
+    kick_length = min(RATE // 5, beat // 2)
+    snare_length = min(RATE * 16 // 100, beat // 2)
     hat_length = RATE * 35 // 1000
     kick_pattern, snare_pattern, hat_pattern = random_drum_bar(rng)
     sample_count = seconds * RATE

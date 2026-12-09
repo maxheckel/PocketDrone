@@ -16,6 +16,7 @@ struct Osc {
 Osc root, fifth, color, lead, swell, colorSwell, kickDrum, snareA, snareB, hatA, hatB, hatC;
 uint32_t beat, remaining, duration, beatRemaining = 0, drumBeat = 0;
 uint32_t kickEnvelope = 0, snareEnvelope = 0, hatEnvelope = 0;
+uint32_t kickLength, snareLength;
 bool melodyActive = false;
 bool kickPattern[8], snarePattern[8], hatPattern[8];
 int tonic, mode, leadShape;
@@ -37,8 +38,11 @@ void randomizeDrumBar() {
 void newScene() {
   tonic = 36 + random(12);
   mode = random(2);
-  int bpm = random(48, 141);
+  int bpm = random(48, 241);
   beat = rate * 60 / bpm;
+  kickLength = min(uint32_t(rate / 5), beat / 2);
+  snareLength = min(uint32_t(rate * 16 / 100), beat / 2);
+  kickEnvelope = snareEnvelope = hatEnvelope = 0;
   root.tune(hz(tonic));
   fifth.tune(hz(tonic + 7));
   color.tune(hz(tonic + (mode ? 3 : 4) + 12));
@@ -112,8 +116,8 @@ void loop() {
     }
     if (!beatRemaining) {
       int step = drumBeat % 8;
-      if (kickPattern[step]) kickEnvelope = rate / 5;
-      if (snarePattern[step]) snareEnvelope = rate * 16 / 100;
+      if (kickPattern[step]) kickEnvelope = kickLength;
+      if (snarePattern[step]) snareEnvelope = snareLength;
       if (hatPattern[step]) hatEnvelope = rate * 35 / 1000;
       if ((kickPattern[step] || snarePattern[step]) && random(100) < 58) {
         duration = beat * random(4, 13) / 2;
@@ -140,11 +144,11 @@ void loop() {
     drone += color.sample() / 6 * colorBreath / 256;
     int drums = 0;
     if (kickEnvelope) {
-      drums += kickDrum.sample() * int(kickEnvelope) / int(rate / 5) / 5;
+      drums += kickDrum.sample() * int(kickEnvelope) / int(kickLength) / 5;
       --kickEnvelope;
     }
     if (snareEnvelope) {
-      drums += (snareA.sample() + snareB.sample()) * int(snareEnvelope) / int(rate * 16 / 100) / 16;
+      drums += (snareA.sample() + snareB.sample()) * int(snareEnvelope) / int(snareLength) / 16;
       --snareEnvelope;
     }
     if (hatEnvelope) {

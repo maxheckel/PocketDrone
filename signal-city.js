@@ -1,9 +1,59 @@
 const cityPalettes = [
-  { ink: '#070e17', sky: '#18203b', haze: '#b45561', far: '#383657', building: '#181c35', shadow: '#0b1324', neon: '#ff8664', light: '#ffe3a2', voice: '#91f5e4' },
-  { ink: '#0a0921', sky: '#292054', haze: '#b14286', far: '#523967', building: '#211a43', shadow: '#110e29', neon: '#ff71c6', light: '#ffc4ec', voice: '#a4bdff' },
-  { ink: '#07151a', sky: '#123047', haze: '#3b979e', far: '#225163', building: '#142b3c', shadow: '#0b1827', neon: '#56efd8', light: '#c4ffda', voice: '#ffc587' },
-  { ink: '#0d120b', sky: '#272c1e', haze: '#819b45', far: '#414d37', building: '#202b22', shadow: '#121c17', neon: '#bddd66', light: '#ebffad', voice: '#a3ece1' },
-  { ink: '#100d1d', sky: '#332750', haze: '#6b7bca', far: '#4b4b79', building: '#262041', shadow: '#181228', neon: '#a994ff', light: '#e5d9ff', voice: '#fbad8f' }
+  {
+    family: 'amber', ink: '#070e17', sky: '#18203b', dusk: '#694064', haze: '#c36562', nightGlow: '#663a59',
+    water: '#263d59', far: '#383657', building: '#181c35', shadow: '#0b1324',
+    neon: '#ff8664', light: '#ffe3a2', voice: '#91f5e4'
+  },
+  {
+    family: 'pink', ink: '#130916', sky: '#3c1748', dusk: '#96305a', haze: '#ed717a', nightGlow: '#672243',
+    water: '#155963', far: '#504667', building: '#172c37', shadow: '#0b1b23',
+    neon: '#ff71c6', light: '#ffd1ef', voice: '#adf9e8'
+  },
+  {
+    family: 'blue', ink: '#080f1d', sky: '#173854', dusk: '#4f84a8', haze: '#b7d9e0', nightGlow: '#285b7a',
+    water: '#365974', far: '#506881', building: '#26344d', shadow: '#141c30',
+    neon: '#80d7f2', light: '#e2f5ff', voice: '#ffcfa1'
+  },
+  {
+    family: 'green', ink: '#11150b', sky: '#354021', dusk: '#6d853d', haze: '#c2be59', nightGlow: '#4c6725',
+    water: '#404f31', far: '#646843', building: '#333728', shadow: '#202516',
+    neon: '#bbec63', light: '#efffa9', voice: '#ffd0a1'
+  },
+  {
+    family: 'violet', ink: '#120c22', sky: '#322766', dusk: '#7159a4', haze: '#cc9cc8', nightGlow: '#4a337e',
+    water: '#3a365f', far: '#555587', building: '#242343', shadow: '#191633',
+    neon: '#ab8cff', light: '#ead8ff', voice: '#ffcabb'
+  },
+  {
+    family: 'amber', ink: '#151a13', sky: '#594432', dusk: '#bb7447', haze: '#efb96c', nightGlow: '#775134',
+    water: '#315f58', far: '#52604c', building: '#253e37', shadow: '#132720',
+    neon: '#ffad56', light: '#ffe5a1', voice: '#bcf6ce'
+  },
+  {
+    family: 'blue', ink: '#070b22', sky: '#152f82', dusk: '#3179a9', haze: '#97bfab', nightGlow: '#163f86',
+    water: '#204087', far: '#394b8d', building: '#1a2452', shadow: '#10172f',
+    neon: '#ffe665', light: '#fff2b6', voice: '#b5f0ff'
+  },
+  {
+    family: 'red', ink: '#180911', sky: '#4f162f', dusk: '#95394a', haze: '#d85c54', nightGlow: '#7e1a37',
+    water: '#3e253f', far: '#5e3b51', building: '#382031', shadow: '#241323',
+    neon: '#ff785f', light: '#ffceb5', voice: '#a7f2df'
+  },
+  {
+    family: 'green', ink: '#071a19', sky: '#164744', dusk: '#437973', haze: '#a5b6a4', nightGlow: '#146155',
+    water: '#225a57', far: '#416963', building: '#253c37', shadow: '#112b29',
+    neon: '#71f1c1', light: '#dbffe9', voice: '#e8caff'
+  },
+  {
+    family: 'neutral', ink: '#0d0e12', sky: '#2e3239', dusk: '#676b73', haze: '#a9a9ab', nightGlow: '#484a52',
+    water: '#3c424b', far: '#595861', building: '#30333a', shadow: '#1a1b22',
+    neon: '#c9cdcc', light: '#f2efe8', voice: '#f2c6cb'
+  },
+  {
+    family: 'daylight', daylight: true, ink: '#102536', sky: '#2373c5', dusk: '#61bdec', haze: '#c2e9f0',
+    water: '#4a9dbb', far: '#719e8c', building: '#3e745e', shadow: '#225043',
+    neon: '#ffe286', light: '#fff5be', voice: '#ffe0ad'
+  }
 ];
 
 function cityRandom(seed) {
@@ -14,6 +64,11 @@ function cityRandom(seed) {
   };
 }
 
+function terrainRandom(seed, index) {
+  const mixed = Math.imul(index ^ (index >>> 16), 0x45d9f3b);
+  return cityRandom(seed ^ mixed ^ (mixed >>> 16));
+}
+
 function cityLayer(width, height) {
   const layer = document.createElement('canvas');
   layer.width = width;
@@ -21,22 +76,28 @@ function cityLayer(width, height) {
   return layer;
 }
 
-function paintCitySky(ctx, width, height, horizon, palette, random, weather, night) {
+function paintCitySky(ctx, width, height, horizon, palette, random, weather, stars) {
+  const night = Boolean(stars);
   ctx.fillStyle = palette.ink;
   ctx.fillRect(0, 0, width, height);
   const sky = ctx.createLinearGradient(0, 0, 0, horizon);
-  sky.addColorStop(0, palette.ink);
-  sky.addColorStop(0.55, night ? palette.sky + 'a0' : palette.sky);
-  sky.addColorStop(1, night ? palette.haze + '64' : palette.haze);
+  sky.addColorStop(0, palette.daylight ? palette.sky : palette.ink);
+  sky.addColorStop(0.34, night ? palette.sky + 'a0' : palette.sky);
+  sky.addColorStop(0.76, night ? palette.nightGlow + '80' : palette.dusk);
+  sky.addColorStop(1, night ? palette.nightGlow + 'b8' : palette.haze);
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, width, height);
 
   ctx.fillStyle = palette.light;
-  for (let i = 0; i < width * 0.95; i++) {
+  const starCount = palette.daylight ? 0 : Math.floor(width * 0.95);
+  for (let i = 0; i < starCount; i++) {
     const y = Math.floor(random() * horizon);
     ctx.globalAlpha = weather.starVisibility * (night ? 1 : 0.26) *
       (0.07 + random() * (y < horizon * 0.62 ? 0.5 : 0.2));
-    ctx.fillRect(Math.floor(random() * width), y, random() < 0.09 ? 2 : 1, 1);
+    const x = Math.floor(random() * width);
+    const size = random() < 0.09 ? 2 : 1;
+    ctx.fillRect(x, y, size, 1);
+    if (stars) stars.push({ x, y, size, brightness: ctx.globalAlpha });
   }
 
   ctx.fillStyle = palette.neon;
@@ -49,16 +110,21 @@ function paintCitySky(ctx, width, height, horizon, palette, random, weather, nig
   ctx.globalAlpha = 1;
 }
 
-function paintCityBuildings(ctx, width, horizon, palette, random, foreground) {
+function paintCityBuildings(ctx, width, horizon, palette, seed, foreground, origin) {
   const windows = [];
   const scale = Math.max(0.75, horizon / 125);
   const base = horizon + (foreground ? 3 : 1);
+  const spacing = foreground ? 24 : 16;
+  const first = Math.floor((origin - spacing) / spacing);
+  const last = Math.floor((origin + width) / spacing);
 
-  for (let x = -24; x < width + 24;) {
-    const span = Math.round(6 + random() * (foreground ? 20 : 13));
-    const distanceFromCenter = Math.abs((x + span / 2) / width - 0.5) * 2;
-    const centerClearance = foreground ? 0.25 + distanceFromCenter * 1.05 : 0.55 + distanceFromCenter * 0.5;
-    const rise = Math.max(7, Math.round((10 + random() * (foreground ? 59 : 36)) * centerClearance * scale));
+  for (let index = first; index <= last; index++) {
+    const random = terrainRandom(seed, index);
+    const worldX = index * spacing;
+    const x = worldX - origin + Math.floor(random() * 4);
+    const span = 6 + Math.floor(random() * (spacing - 6));
+    const density = 0.73 + Math.cos(worldX * 0.014 + (seed % 29)) * 0.27;
+    const rise = Math.max(7, Math.round((10 + random() * (foreground ? 65 : 35)) * density * scale));
     const top = base - rise;
     ctx.fillStyle = foreground ? palette.building : palette.far;
     ctx.fillRect(x, top, span, rise);
@@ -73,7 +139,7 @@ function paintCityBuildings(ctx, width, horizon, palette, random, foreground) {
         ctx.fillStyle = palette.shadow;
         ctx.fillRect(x + 3, top - 6, 3, 6);
         ctx.fillRect(x + 4, top - 10, 1, 5);
-        windows.push({ x: x + 4, y: top - 10, width: 1, color: palette.light });
+        if (x + 4 >= 0 && x + 4 < width) windows.push({ x: x + 4, y: top - 10, width: 1, color: palette.light });
       }
     }
 
@@ -85,7 +151,9 @@ function paintCityBuildings(ctx, width, horizon, palette, random, foreground) {
         ctx.globalAlpha = foreground ? 0.46 : 0.25;
         ctx.fillStyle = color;
         ctx.fillRect(vx, y, windowWidth, 1);
-        if (foreground && random() < 0.24) windows.push({ x: vx, y, width: windowWidth, color });
+        if (foreground && random() < 0.24 && vx >= 0 && vx < width) {
+          windows.push({ x: vx, y, width: windowWidth, color });
+        }
       }
     }
     ctx.globalAlpha = 1;
@@ -95,42 +163,78 @@ function paintCityBuildings(ctx, width, horizon, palette, random, foreground) {
       ctx.fillStyle = palette.light;
       ctx.fillRect(x + 3, top + 5, 1, 2);
     }
-    x += span + Math.floor(random() * (foreground ? 5 : 3));
   }
   return windows;
 }
 
-function paintCityWater(ctx, width, height, horizon, center, palette) {
+function paintCityWater(ctx, width, height, horizon, palette) {
   const water = ctx.createLinearGradient(0, horizon, 0, height);
-  water.addColorStop(0, palette.sky);
-  water.addColorStop(0.45, palette.shadow);
-  water.addColorStop(1, palette.ink);
+  water.addColorStop(0, palette.water);
+  water.addColorStop(0.58, palette.daylight ? '#286a87' : palette.shadow);
+  water.addColorStop(1, palette.daylight ? '#184e6c' : palette.ink);
   ctx.fillStyle = water;
   ctx.fillRect(0, horizon, width, height - horizon);
+}
 
-  const shore = ctx.createLinearGradient(0, horizon, 0, height);
-  shore.addColorStop(0, palette.building);
-  shore.addColorStop(1, palette.ink);
-  ctx.fillStyle = shore;
-  for (let y = horizon; y < height; y++) {
-    const depth = (y - horizon) / (height - horizon);
-    const halfCanal = Math.round(width * (0.28 + depth * 0.47));
-    ctx.fillRect(0, y, Math.max(0, center - halfCanal), 1);
-    ctx.fillRect(center + halfCanal, y, width, 1);
+function composeTerrain(frame, strip, offset, time, middle) {
+  const ctx = frame.getContext('2d');
+  const pixelOffset = Math.floor(offset);
+  ctx.clearRect(0, 0, frame.width, frame.height);
+  for (const { sprite, left, windows } of strip(frame.width, pixelOffset)) {
+    ctx.drawImage(sprite, left, 0);
+    for (const window of windows) {
+      ctx.fillStyle = window.color;
+      ctx.globalAlpha = 0.13 + middle * 0.62 * (0.6 + 0.4 * Math.sin(time * 2.5 + window.x));
+      ctx.fillRect(window.x + left, window.y, window.width, 1);
+    }
+    ctx.globalAlpha = 1;
   }
+  // Resample each assembled layer once so fractional scroll doesn't expose tile edges.
+  return pixelOffset - offset;
+}
+
+const skyReflectionScale = 0.65;
+
+function drawReflectedStars(ctx, view, palette, time, bass, farShift, nearShift) {
+  const { stars, starReflection, width, horizon, weather, farFrame, nearFrame } = view;
+  const surface = starReflection.getContext('2d');
+  const waterHeight = starReflection.height;
+  surface.clearRect(0, 0, width, waterHeight);
+  surface.fillStyle = palette.light;
+  for (const star of stars) {
+    const row = Math.round((horizon - star.y) * skyReflectionScale);
+    if (row >= waterHeight) continue;
+    const depth = row / waterHeight;
+    const ripple = Math.sin(time * 2.2 + row * 0.26);
+    const x = star.x + Math.round(ripple * (1 + depth * 3 + bass * 2) * weather.chop);
+    const shimmer = 0.85 + 0.15 * Math.sin(time * 1.8 + star.x * 0.37 + row * 0.19);
+    surface.globalAlpha = Math.min(0.58, star.brightness * 1.55 * (1 - depth * 0.48) * shimmer);
+    surface.fillRect(x, row, star.size + (star.brightness > 0.4 ? 1 : 0), 1);
+  }
+
+  // The same shoreline that blocks stars above the water blocks their reflections.
+  surface.globalAlpha = 1;
+  surface.save();
+  surface.globalCompositeOperation = 'destination-out';
+  surface.setTransform(1, 0, 0, -skyReflectionScale, 0, horizon * skyReflectionScale);
+  surface.drawImage(farFrame, farShift, 0);
+  surface.drawImage(nearFrame, nearShift, 0);
+  surface.restore();
+  ctx.globalAlpha = 1;
+  ctx.drawImage(starReflection, 0, horizon);
 }
 
 function createSignalCity() {
   const terrains = ['city waterfront', 'forest lake', 'rural river'];
   let palette = cityPalettes[0];
   let seed = 64421;
-  let paletteIndex = 0;
   let terrainIndex = 0;
   let weatherIndex = 0;
   let sunSlot = 1;
   let sunHeightSlot = 1;
   let night = false;
   let tempo = 88;
+  let scrollDirection = 1;
   let view;
 
   function rebuild(width, height) {
@@ -138,79 +242,59 @@ function createSignalCity() {
     const weather = landscapeWeather[weatherIndex];
     const horizon = Math.round(height * (0.62 + random() * 0.043));
     const sunX = Math.round(width * (0.285 + sunSlot * 0.215 + (random() - 0.5) * 0.045));
-    const radiusScale = night ? 0.54 : 1;
+    const radiusScale = night ? 0.54 : palette.daylight ? 0.58 : 1;
     const radius = Math.max(1, Math.round(Math.min(width * 0.238, height * (0.19 + random() * 0.072)) * radiusScale));
-    const sunY = Math.round(height * (0.3 + sunHeightSlot * 0.075 + random() * 0.035));
+    const moon = night ? makeMoonSprite(radius, seed ^ 0xb5ad4ece, palette) : null;
+    const sunElevation = palette.daylight ? 0.19 + sunHeightSlot * 0.045 : 0.3 + sunHeightSlot * 0.075;
+    const sunY = Math.round(height * (sunElevation + random() * 0.035));
     const sky = cityLayer(width, height);
-    const far = cityLayer(width, height);
-    const near = cityLayer(width, height);
+    const stars = night ? [] : null;
     const water = cityLayer(width, height);
-    paintCitySky(sky.getContext('2d'), width, height, horizon, palette, random, weather, night);
-    const farContext = far.getContext('2d');
-    const nearContext = near.getContext('2d');
-    let windows;
-    if (terrainIndex === 0) {
-      paintCityBuildings(farContext, width, horizon, palette, random, false);
-      windows = paintCityBuildings(nearContext, width, horizon, palette, random, true);
-    } else {
-      const forest = terrainIndex === 1;
-      paintRidges(farContext, width, horizon, palette, random, forest);
-      windows = forest
-        ? paintForest(nearContext, width, horizon, palette, random)
-        : paintCountryside(nearContext, width, horizon, palette, random);
-    }
-    paintCityWater(water.getContext('2d'), width, height, horizon, Math.round(width / 2), palette);
-    const waterHeight = height - horizon;
-    const reflection = cityLayer(width, waterHeight);
+    paintCitySky(sky.getContext('2d'), width, height, horizon, palette, random, weather, stars);
+    const far = createTerrainStrip(horizon, palette, seed ^ 0x558d73bb, terrainIndex, false);
+    const near = createTerrainStrip(horizon, palette, seed ^ 0x13c6b5b9, terrainIndex, true);
+    const farFrame = cityLayer(width + 1, horizon + 4);
+    const nearFrame = cityLayer(width + 1, horizon + 4);
+    paintCityWater(water.getContext('2d'), width, height, horizon, palette);
+    const reflection = cityLayer(width, Math.max(1, height - horizon));
+    const starReflection = stars ? cityLayer(width, reflection.height) : null;
     const reflectionContext = reflection.getContext('2d');
-    reflectionContext.translate(0, 0.8);
-    reflectionContext.scale(1, -0.8);
-    reflectionContext.drawImage(far, 0, -horizon);
-    reflectionContext.drawImage(near, 0, -horizon);
-    const motes = Array.from({ length: Math.floor(width / 6) }, () => ({
+    const motes = Array.from({ length: palette.daylight ? 0 : Math.floor(width / 6) }, () => ({
       x: random(), y: random(), drift: 0.2 + random() * 0.8, phase: random() * 6.28
     }));
     const reflections = Array.from({ length: Math.floor(width / 2.6) }, () => ({
       x: random() * 2 - 1, depth: random(), size: 0.3 + random() * 0.7, phase: random() * 6.28
     }));
     const atmosphere = createWeatherView(width, height, horizon, palette, weather, random);
-    view = { width, height, horizon, sunX, radius, sunY, sky, far, near, water, windows, motes, reflections, reflection, weather, atmosphere };
+    view = {
+      width, height, horizon, sunX, radius, sunY, sky, stars, moon, far, near, farFrame,
+      nearFrame, water, motes, reflections, reflection, reflectionContext, starReflection, weather, atmosphere
+    };
   }
 
-  function drawSkyLight(ctx, center, y, radius, bass, visibility) {
+  function drawSkyLight(ctx, center, y, radius, bass, visibility, moon) {
     ctx.globalAlpha = visibility;
     const halo = ctx.createRadialGradient(center, y, radius * 0.6, center, y, radius * (1.78 + bass * 0.28));
-    const haloColor = night ? '#a4bdf6' : palette.neon;
-    halo.addColorStop(0, haloColor + (night ? '78' : 'ce'));
+    const haloColor = palette.neon;
+    halo.addColorStop(0, haloColor + (moon || palette.daylight ? '78' : 'ce'));
     halo.addColorStop(1, haloColor + '00');
     ctx.fillStyle = halo;
     ctx.fillRect(center - radius * 2.1, y - radius * 2.1, radius * 4.2, radius * 4.2);
 
-    const face = ctx.createLinearGradient(0, y - radius, 0, y + radius);
-    face.addColorStop(0, night ? '#e5edff' : palette.light);
-    face.addColorStop(0.44, night ? '#b6c8ed' : palette.neon);
-    face.addColorStop(1, night ? '#7684b3' : palette.haze);
-    ctx.fillStyle = face;
-    for (let row = -radius; row <= radius; row++) {
-      const depth = (row + radius) / (radius * 2);
-      if (!night && depth > 0.38 && (row + radius) % 7 >= 4 - Math.floor(depth * 3)) continue;
-      const half = Math.round(Math.sqrt(radius * radius - row * row));
-      ctx.fillRect(center - half, y + row, half * 2 + 1, 1);
-    }
-    if (night) {
-      ctx.fillStyle = '#6679a9';
-      ctx.globalAlpha = visibility * 0.28;
-      for (const [dx, dy, size] of [[-0.32, -0.26, 0.16], [0.32, -0.06, 0.22], [-0.12, 0.44, 0.26]]) {
-        const craterRadius = Math.floor(radius * size);
-        for (let row = -craterRadius; row <= craterRadius; row++) {
-          const half = Math.floor(Math.sqrt(craterRadius ** 2 - row ** 2));
-          ctx.fillRect(Math.round(center + dx * radius) - half, Math.round(y + dy * radius + row * 0.7), half * 2 + 1, 1);
-        }
-      }
+    if (moon) {
+      ctx.drawImage(moon, center - radius, y - radius);
     } else {
-      ctx.fillStyle = palette.light;
-      ctx.globalAlpha = visibility * (0.35 + bass * 0.48);
-      ctx.fillRect(center - radius - 3, y, radius * 2 + 7, 1);
+      const face = ctx.createLinearGradient(0, y - radius, 0, y + radius);
+      face.addColorStop(0, palette.light);
+      face.addColorStop(0.44, palette.neon);
+      face.addColorStop(1, palette.daylight ? '#ffc660' : palette.haze);
+      ctx.fillStyle = face;
+      for (let row = -radius; row <= radius; row++) {
+        const depth = (row + radius) / (radius * 2);
+        if (!palette.daylight && depth > 0.38 && (row + radius) % 7 >= 4 - Math.floor(depth * 3)) continue;
+        const half = Math.round(Math.sqrt(radius * radius - row * row));
+        ctx.fillRect(center - half, y + row, half * 2 + 1, 1);
+      }
     }
     ctx.globalAlpha = 1;
   }
@@ -295,13 +379,17 @@ function createSignalCity() {
 
   function draw(ctx, width, height, time, energy, pointer, wordReflection) {
     if (!view || width !== view.width || height !== view.height) rebuild(width, height);
-    const { horizon, radius, sunY, sky, far, near, water, windows, motes, reflections, reflection, weather, atmosphere } = view;
+    const {
+      horizon, sunX, radius, sunY, sky, stars, moon, far, near, farFrame, nearFrame, water,
+      motes, reflections, reflection, reflectionContext, weather, atmosphere
+    } = view;
     const { bass, middle, treble } = energy;
-    const nearShift = Math.round(pointer.x * 7);
-    const farShift = Math.round(pointer.x * 3);
-    const sunX = view.sunX - Math.round(pointer.x * 5);
+    const scrollSpeed = scrollDirection * (4 + (Math.min(tempo, 140) - 48) * 0.025);
+    const distance = time * scrollSpeed;
+    const farShift = composeTerrain(farFrame, far, distance * 0.48 - pointer.x * 3, time, middle);
+    const nearShift = composeTerrain(nearFrame, near, distance - pointer.x * 7, time, middle);
     ctx.drawImage(sky, 0, 0);
-    drawSkyLight(ctx, sunX, sunY - Math.round(pointer.y * 4), radius, bass, weather.sunVisibility);
+    drawSkyLight(ctx, sunX, sunY, radius, bass, weather.sunVisibility, moon);
     if (night) drawShootingStar(ctx, time, width, horizon, seed, weather.starVisibility, pointer);
     if (terrainIndex === 0) drawPlane(ctx, width, horizon, time, weather.sunVisibility, pointer);
     atmosphere.drawClouds(ctx, time, pointer);
@@ -314,26 +402,44 @@ function createSignalCity() {
       ctx.fillRect(x, y, 1 + Math.round(treble * 2), 1);
     }
     ctx.globalAlpha = 1;
-    ctx.drawImage(far, farShift, 0);
-    ctx.drawImage(near, nearShift, 0);
-
-    for (let i = 0; i < windows.length; i++) {
-      const window = windows[i];
-      ctx.fillStyle = window.color;
-      ctx.globalAlpha = 0.13 + middle * 0.62 * (0.6 + 0.4 * Math.sin(time * 2.5 + i));
-      ctx.fillRect(window.x + nearShift, window.y, window.width, 1);
+    ctx.drawImage(farFrame, farShift, 0);
+    ctx.drawImage(nearFrame, nearShift, 0);
+    reflectionContext.setTransform(1, 0, 0, 1, 0, 0);
+    reflectionContext.clearRect(0, 0, reflection.width, reflection.height);
+    if (stars) {
+      reflectionContext.setTransform(1, 0, 0, -skyReflectionScale, 0, horizon * skyReflectionScale);
+      drawSkyLight(reflectionContext, sunX, sunY, radius, bass, weather.sunVisibility * 0.75, moon);
+      drawShootingStar(reflectionContext, time, width, horizon, seed, weather.starVisibility, pointer);
+    }
+    reflectionContext.setTransform(1, 0, 0, -0.8, 0, (horizon + 1) * 0.8);
+    reflectionContext.drawImage(farFrame, farShift, 0);
+    reflectionContext.drawImage(nearFrame, nearShift, 0);
+    if (palette.daylight) {
+      reflectionContext.save();
+      reflectionContext.resetTransform();
+      reflectionContext.globalCompositeOperation = 'source-atop';
+      reflectionContext.globalAlpha = 0.72;
+      reflectionContext.fillStyle = '#397b9a';
+      reflectionContext.fillRect(0, 0, reflection.width, reflection.height);
+      reflectionContext.restore();
     }
     ctx.globalAlpha = 1;
     if (terrainIndex === 0) drawTransit(ctx, width, horizon, time, middle);
     ctx.drawImage(water, 0, 0);
 
     const waterHeight = height - horizon;
-    for (let row = 0; row < waterHeight; row += 2) {
+    for (let row = 0; row < waterHeight; row++) {
       const depth = row / waterHeight;
       const shift = Math.round(Math.sin(time * 2.2 + row * 0.26) * (1 + depth * 6 + bass * 4) * weather.chop);
-      ctx.globalAlpha = 0.52 * (1 - depth) ** 2;
-      ctx.drawImage(reflection, 0, row, width, 1, shift, horizon + row, width, 1);
+      const left = Math.max(0, shift);
+      const right = Math.min(width, width + shift);
+      const opacity = (night ? 0.62 : 0.52) * (1 - depth) ** 2;
+      ctx.globalAlpha = row % 2 === 0 ? opacity : opacity * 0.48;
+      if (right > left) ctx.drawImage(reflection, left - shift, row, right - left, 1, left, horizon + row, right - left, 1);
     }
+    if (stars) drawReflectedStars(ctx, view, palette, time, bass, farShift, nearShift);
+    const glint = palette.daylight ? '#9cd7ed' : palette.neon;
+    const brightGlint = palette.daylight ? '#e0f7ff' : palette.light;
     for (const reflection of reflections) {
       const depth = reflection.depth;
       const ripple = Math.sin(time * (2 + bass * 0.8) - depth * 26 + reflection.phase);
@@ -341,35 +447,38 @@ function createSignalCity() {
       const x = sunX + reflection.x * spread + ripple * (2 + depth * 6);
       const y = horizon + depth * waterHeight;
       const length = Math.round(reflection.size * (2 + depth * 10) * (1 + bass * 1.5));
-      ctx.fillStyle = night
-        ? (reflection.size > 0.83 ? '#e5edff' : '#a4bdf6')
-        : (reflection.size > 0.83 ? palette.light : palette.neon);
+      ctx.fillStyle = reflection.size > 0.83 ? brightGlint : glint;
       ctx.globalAlpha = weather.sunVisibility * (0.3 + bass * 0.42) * (1 - depth * 0.72) * (0.6 + 0.4 * ripple);
       ctx.fillRect(Math.round(x), Math.round(y), length, depth > 0.72 ? 2 : 1);
     }
     ctx.globalAlpha = (terrainIndex === 0 ? 0.45 : 0.22) + bass * 0.35;
-    ctx.fillStyle = palette.neon;
+    ctx.fillStyle = glint;
     ctx.fillRect(0, horizon, width, 1);
     ctx.globalAlpha = 1;
     if (wordReflection) drawWordReflection(ctx, wordReflection, horizon, time, bass, weather.chop);
-    atmosphere.drawAir(ctx, time, bass);
+    atmosphere.drawAir(ctx, time, bass, scrollSpeed);
   }
 
   return {
     draw,
     get description() {
-      return `Audio-reactive pixel-art ${terrains[terrainIndex]} at ${night ? 'night' : 'dusk'} with ${landscapeWeather[weatherIndex].description}`;
+      const timeOfDay = palette.daylight ? 'in daylight' : night ? 'at night' : 'at dusk';
+      return `Audio-reactive pixel-art ${terrains[terrainIndex]} ${timeOfDay} with ${landscapeWeather[weatherIndex].description}`;
     },
     setScene(scene) {
       const pitchClass = scene.tonic % 12;
       const shapeCode = ['sine', 'triangle', 'sawtooth', 'square'].indexOf(scene.leadShape);
-      paletteIndex = (paletteIndex + 1 + (pitchClass + shapeCode) % (cityPalettes.length - 1)) % cityPalettes.length;
-      palette = cityPalettes[paletteIndex];
+      const alternatives = cityPalettes.filter(candidate => candidate.family !== palette.family);
+      const colorRoll = Math.floor(Math.random() * alternatives.length);
+      palette = alternatives[(pitchClass + shapeCode + colorRoll) % alternatives.length];
       terrainIndex = (terrainIndex + 1 + Math.floor(Math.random() * (terrains.length - 1))) % terrains.length;
-      weatherIndex = (weatherIndex + 1 + Math.floor(Math.random() * (landscapeWeather.length - 1))) % landscapeWeather.length;
+      weatherIndex = palette.daylight
+        ? 0
+        : (weatherIndex + 1 + Math.floor(Math.random() * (landscapeWeather.length - 1))) % landscapeWeather.length;
       sunSlot = (sunSlot + 1 + Math.floor(Math.random() * 2)) % 3;
       sunHeightSlot = (sunHeightSlot + 1 + Math.floor(Math.random() * 2)) % 3;
-      night = Math.random() < 0.48;
+      scrollDirection = Math.random() < 0.5 ? -1 : 1;
+      night = !palette.daylight && Math.random() < 0.48;
       tempo = scene.bpm;
       seed = (scene.bpm << 20) ^ (scene.tonic << 12) ^ Math.floor(Math.random() * 0xffffffff);
       view = null;

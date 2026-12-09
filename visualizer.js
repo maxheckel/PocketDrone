@@ -49,7 +49,7 @@ function createSignalMonitor(audio, analyser) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const samples = new Float32Array(analyser.fftSize / 2);
   const frequencies = new Uint8Array(analyser.frequencyBinCount);
-  const segments = Array.from({ length: 24 }, () => meter.appendChild(document.createElement('i')));
+  const segments = Array.from({ length: 36 }, () => meter.appendChild(document.createElement('i')));
   const city = createSignalCity();
   const pointer = { x: 0, y: 0 };
   const camera = { x: 0, y: 0 };
@@ -141,11 +141,17 @@ function createSignalMonitor(audio, analyser) {
     db = running ? Math.max(-60, measured, db - 5) : -60;
     const active = Math.max(0, Math.round((db + 60) / 60 * segments.length));
     segments.forEach((segment, index) => segment.classList.toggle('lit', index < active));
-    level.textContent = db <= -60 ? '−∞ dBFS' : `${Math.round(db)} dBFS`;
+    const reading = Math.min(0, Math.round(db));
+    const label = db <= -60 ? '−∞ dBFS' : `${reading} dBFS`;
+    if (level.textContent !== label) {
+      level.textContent = label;
+      meter.setAttribute('aria-valuenow', reading);
+      meter.setAttribute('aria-valuetext', db <= -60 ? 'Silent' : label);
+    }
   }
 
   function tick(now) {
-    if (now - lastDraw >= (reducedMotion.matches ? 125 : 1000 / 30 - 1)) {
+    if (now - lastDraw >= (reducedMotion.matches ? 125 : 1000 / 60 - 1)) {
       draw();
       lastDraw = now;
     }
