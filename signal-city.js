@@ -560,8 +560,8 @@ function createSignalCity() {
 
   return {
     draw, waterline,
-    beat(time, quarterNote, hasKick, hasSnare) {
-      if (quarterNote) {
+    beat(time, pulse, hasKick, hasSnare) {
+      if (pulse) {
         lastBeat = time;
         fishJumps.beat(time);
       }

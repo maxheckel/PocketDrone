@@ -18,13 +18,53 @@ struct Osc {
   }
 };
 Osc droneTones[3], droneSwells[3], kickDrum, snareA, snareB, hatA, hatB, hatC;
-uint32_t beat, beatRemaining = 0, drumBeat = 0;
+uint32_t beat, beatRemaining = 0;
 uint32_t kickEnvelope = 0, snareEnvelope = 0, hatEnvelope = 0;
 uint32_t kickLength, snareLength;
-bool kickPattern[8], snarePattern[8], hatPattern[8];
-int tonic, mode, bpm;
+struct TimeSignature {
+  uint8_t numerator, denominator;
+  uint16_t pulses;
+  int8_t firstSnare, secondSnare, secondaryKick;
+};
+// Each bit marks a pulse on the eighth-note grid, starting at the downbeat.
+constexpr TimeSignature timeSignatures[] = {
+  {3, 4, (1 << 0) | (1 << 2) | (1 << 4), 2, -1, -1},
+  {4, 4, (1 << 0) | (1 << 2) | (1 << 4) | (1 << 6), 2, 6, -1},
+  {5, 4, (1 << 0) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8), 2, 8, 6},
+  {6, 8, (1 << 0) | (1 << 3), 3, -1, -1},
+  {7, 8, (1 << 0) | (1 << 2) | (1 << 4), 2, -1, 4}
+};
+const TimeSignature *meter;
+uint8_t stepsPerBar, drumStep;
+constexpr int maxBarSteps = 10;
+bool kickPattern[maxBarSteps], snarePattern[maxBarSteps], hatPattern[maxBarSteps];
+int tonic, bpm;
 int kickNote, snareNoteA, snareNoteB, hatNoteA, hatNoteB, hatNoteC;
-const int scales[2][5] = {{0,2,4,7,9},{0,3,5,7,10}};
+struct Scale {
+  uint8_t size;
+  uint8_t notes[7];
+  uint8_t support = 7;
+};
+constexpr Scale scales[] = {
+  {5, {0, 2, 4, 7, 9}},         // Major pentatonic
+  {5, {0, 3, 5, 7, 10}},        // Minor pentatonic
+  {7, {0, 2, 4, 5, 7, 9, 11}},   // Major
+  {7, {0, 2, 3, 5, 7, 8, 10}},   // Natural minor
+  {7, {0, 2, 3, 5, 7, 9, 10}},   // Dorian
+  {7, {0, 1, 3, 5, 7, 8, 10}},   // Phrygian
+  {7, {0, 2, 4, 6, 7, 9, 11}},   // Lydian
+  {7, {0, 2, 4, 5, 7, 9, 10}},   // Mixolydian
+  {7, {0, 2, 3, 5, 7, 8, 11}},   // Harmonic minor
+  {7, {0, 2, 3, 5, 7, 9, 11}},   // Melodic minor
+  {6, {0, 3, 5, 6, 7, 10}},      // Minor blues
+  {5, {0, 2, 3, 7, 8}},         // Hirajoshi
+  {5, {0, 1, 5, 7, 10}},        // In Sen
+  {5, {0, 1, 5, 6, 10}, 5},     // Iwato
+  {6, {0, 2, 4, 6, 8, 10}, 8},  // Whole tone
+  {7, {0, 2, 3, 6, 7, 8, 11}},  // Hungarian minor
+  {7, {0, 1, 4, 5, 7, 8, 11}}   // Double harmonic
+};
+const Scale *scale;
 struct Motif {
   uint8_t degrees[4];
   uint8_t spacings[4];
@@ -39,7 +79,7 @@ struct MelodyVoice {
   int stepsUntilMotifNote, stepsUntilBlip;
   uint32_t duration, remaining;
 
-  void randomize(int root, int lowOctave, int highOctave, uint8_t shape);
+  void randomize(int root, int lowOctave, int highOctave, uint8_t shape, int minimumMotifs);
   void playStep(bool accented);
   void playNote(int degree, int octave, int spacing);
   int sample(uint32_t attackLength);
@@ -47,38 +87,40 @@ struct MelodyVoice {
 MelodyVoice lead, bass;
 
 void randomizeDrumBar() {
-  for (int step = 0; step < 8; step++) {
-    kickPattern[step] = step == 0 || random(100) < (step % 2 ? 16 : 42);
-    snarePattern[step] = (step == 2 || step == 6) ? random(100) < 78 :
-                         (step % 2 && random(100) < 12);
-    hatPattern[step] = random(100) < (step % 2 ? 48 : 78);
+  for (int step = 0; step < stepsPerBar; ++step) {
+    const bool pulse = (meter->pulses >> step) & 1;
+    kickPattern[step] = step == 0 || step == meter->secondaryKick || random(100) < (pulse ? 42 : 16);
+    snarePattern[step] = step == meter->firstSnare ||
+      (step == meter->secondSnare ? random(100) < 82 : !pulse && random(100) < 12);
+    hatPattern[step] = random(100) < (pulse ? 78 : 48);
   }
-  snarePattern[2] = true;
-  snarePattern[6] = random(100) < 82;
 }
 
 void MelodyVoice::playNote(int degree, int octave, int spacing) {
-  osc.tune(hz(rootNote + 12 * octave + scales[mode][degree]));
+  osc.tune(hz(rootNote + 12 * octave + scale->notes[degree]));
   duration = min(uint32_t(rate * 7 / 10), (beat / 2) * spacing * 7 / 8);
   remaining = duration;
 }
 
-void MelodyVoice::randomize(int root, int lowOctave, int highOctave, uint8_t shape) {
+void MelodyVoice::randomize(int root, int lowOctave, int highOctave, uint8_t shape, int minimumMotifs) {
   rootNote = root;
   firstOctave = lowOctave;
   highestOctave = highOctave;
   osc.shape = shape;
   remaining = 0;
-  motifCount = random(5);
-  uint8_t starts[] = {0, 1, 2, 3, 4};
+  motifCount = random(minimumMotifs, 5);
+  uint8_t starts[] = {0, 1, 2, 3, 4, 5, 6};
+  const int degrees = scale->size;
+  int supportDegree = 0;
+  while (scale->notes[supportDegree] != scale->support) ++supportDegree;
   for (int i = 0; i < motifCount; ++i) {
     // Give each phrase a different first note and generate the rest in scale degrees.
-    int pick = random(5 - i);
+    int pick = random(degrees - i);
     int start = starts[pick];
-    starts[pick] = starts[4 - i];
-    int second = (start + random(1, 5)) % 5;
-    int third = (second + (random(2) ? 1 : 4)) % 5;
-    int landing = random(2) ? start : (start == 0 ? 2 : 0);
+    starts[pick] = starts[degrees - 1 - i];
+    int second = (start + random(1, degrees)) % degrees;
+    int third = (second + (random(2) ? 1 : degrees - 1)) % degrees;
+    int landing = random(2) ? start : (start == 0 ? supportDegree : 0);
     motifs[i] = {{uint8_t(start), uint8_t(second), uint8_t(third), uint8_t(landing)},
                  {uint8_t(random(1, 4)), uint8_t(random(1, 4)), uint8_t(random(1, 4)), 2}};
   }
@@ -94,7 +136,7 @@ void MelodyVoice::playStep(bool accented) {
   if (!motifCount || (motifIndex == 0 && stepsUntilMotifNote > 2)) {
     if (stepsUntilBlip > 0) --stepsUntilBlip;
     if (accented && stepsUntilBlip == 0) {
-      playNote(random(5), random(firstOctave, highestOctave + 1), 2);
+      playNote(random(scale->size), random(firstOctave, highestOctave + 1), 2);
       int delayHalfSeconds = motifCount ? random(3, 7) : 2 * random(2, 5);
       stepsUntilBlip = 1 + delayHalfSeconds * bpm / 60;
     }
@@ -130,15 +172,26 @@ int MelodyVoice::sample(uint32_t attackLength) {
 
 void newScene() {
   tonic = 36 + random(12);
-  mode = random(2);
+  constexpr int scaleCount = sizeof(scales) / sizeof(scales[0]);
+  const int scaleIndex = scale ? (scale - scales + random(1, scaleCount)) % scaleCount : random(scaleCount);
+  scale = &scales[scaleIndex];
   bpm = random(48, 241);
+  constexpr int meterCount = sizeof(timeSignatures) / sizeof(timeSignatures[0]);
+  const int meterIndex = meter ? (meter - timeSignatures + random(1, meterCount)) % meterCount : random(meterCount);
+  meter = &timeSignatures[meterIndex];
+  stepsPerBar = meter->numerator * 8 / meter->denominator;
   beat = rate * 60 / bpm;
   kickLength = min(uint32_t(rate / 5), beat / 2);
   snareLength = min(uint32_t(rate * 16 / 100), beat / 2);
   kickEnvelope = snareEnvelope = hatEnvelope = 0;
-  const int colorDegrees[] = {1, 2, 4};
-  const int intervals[] = {random(3) == 0 ? 12 : 0, random(4) == 0 ? 19 : 7,
-                           12 + scales[mode][colorDegrees[random(3)]]};
+  uint8_t colorTones[7];
+  int colorCount = 0;
+  for (int degree = 1; degree < scale->size; ++degree) {
+    int interval = scale->notes[degree];
+    if (interval != 6 && interval != scale->support) colorTones[colorCount++] = interval;
+  }
+  const int intervals[] = {random(3) == 0 ? 12 : 0, scale->support + (random(4) == 0 ? 12 : 0),
+                           12 + colorTones[random(colorCount)]};
   const int minimumSwell[] = {24, 20, 18};
   const int swellRange[] = {52, 48, 40};
   const float fasterTempoBias = 1.0f + (bpm - 48) / 46.0f;
@@ -156,9 +209,9 @@ void newScene() {
   kickDrum.tune(kickNote);
   snareA.tune(snareNoteA); snareB.tune(snareNoteB);
   hatA.tune(hatNoteA); hatB.tune(hatNoteB); hatC.tune(hatNoteC);
-  lead.randomize(tonic, 1, 3, random(4));
-  bass.randomize(30 + (tonic - 30) % 12, 0, 0, random(2));
-  drumBeat = 0;
+  lead.randomize(tonic, 1, 3, random(4), 1);
+  bass.randomize(30 + (tonic - 30) % 12, 0, 0, random(2), 0);
+  drumStep = 0;
   beatRemaining = 0;
   randomizeDrumBar();
 }
@@ -209,7 +262,7 @@ void loop() {
       else if (!changing && gain < 2048) ++gain;
     }
     if (!beatRemaining) {
-      int step = drumBeat % 8;
+      int step = drumStep;
       if (kickPattern[step]) kickEnvelope = kickLength;
       if (snarePattern[step]) snareEnvelope = snareLength;
       if (hatPattern[step]) hatEnvelope = rate * 35 / 1000;
@@ -217,8 +270,10 @@ void loop() {
       lead.playStep(accented);
       bass.playStep(accented);
       beatRemaining = beat / 2;
-      ++drumBeat;
-      if (step == 7) randomizeDrumBar();
+      if (++drumStep == stepsPerBar) {
+        drumStep = 0;
+        randomizeDrumBar();
+      }
     }
     constexpr int droneLevels[] = {18, 12, 8};
     int drone = 0;
@@ -239,7 +294,7 @@ void loop() {
       drums += (hatA.sample() + hatB.sample() + hatC.sample()) * int(hatEnvelope) / int(rate * 35 / 1000) / 40;
       --hatEnvelope;
     }
-    int16_t out = (drone + lead.sample(256) / 32 + bass.sample(512) / 18 + drums) * gain / 2048;
+    int16_t out = (drone + lead.sample(256) / 32 + bass.sample(512) / 18 + drums * 72 / 100) * gain / 2048;
     audio.write16(out, out);
     --beatRemaining;
   }

@@ -34,7 +34,8 @@
       </div>
       <dl class="scene">
         <div><dt>BPM</dt><dd id="scene-tempo">—</dd></div>
-        <div><dt>Key</dt><dd><span id="scene-key">—</span><small id="scene-mode"></small></dd></div>
+        <div><dt>Meter</dt><dd id="scene-meter">—</dd></div>
+        <div><dt>Key &amp; scale</dt><dd><span id="scene-key">—</span><small id="scene-scale"></small></dd></div>
       </dl>
     </div>
   </main>
@@ -56,12 +57,39 @@ const playButton = document.querySelector('#play');
 const playLabel = document.querySelector('#play-label');
 const randomizeButton = document.querySelector('#randomize');
 const status = document.querySelector('#status');
-const scaleOptions = [[0, 2, 4, 7, 9], [0, 3, 5, 7, 10]];
+const scaleOptions = [
+  { name: 'Major pentatonic', notes: [0, 2, 4, 7, 9] },
+  { name: 'Minor pentatonic', notes: [0, 3, 5, 7, 10] },
+  { name: 'Major', notes: [0, 2, 4, 5, 7, 9, 11] },
+  { name: 'Natural minor', notes: [0, 2, 3, 5, 7, 8, 10] },
+  { name: 'Dorian', notes: [0, 2, 3, 5, 7, 9, 10] },
+  { name: 'Phrygian', notes: [0, 1, 3, 5, 7, 8, 10] },
+  { name: 'Lydian', notes: [0, 2, 4, 6, 7, 9, 11] },
+  { name: 'Mixolydian', notes: [0, 2, 4, 5, 7, 9, 10] },
+  { name: 'Harmonic minor', notes: [0, 2, 3, 5, 7, 8, 11] },
+  { name: 'Melodic minor', notes: [0, 2, 3, 5, 7, 9, 11] },
+  { name: 'Minor blues', notes: [0, 3, 5, 6, 7, 10] },
+  { name: 'Hirajoshi', notes: [0, 2, 3, 7, 8] },
+  { name: 'In Sen', notes: [0, 1, 5, 7, 10] },
+  { name: 'Iwato', notes: [0, 1, 5, 6, 10] },
+  { name: 'Whole tone', notes: [0, 2, 4, 6, 8, 10] },
+  { name: 'Hungarian minor', notes: [0, 2, 3, 6, 7, 8, 11] },
+  { name: 'Double harmonic', notes: [0, 1, 4, 5, 7, 8, 11] }
+];
 const names = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
+const timeSignatures = [
+  { numerator: 3, denominator: 4, pulses: [0, 2, 4], backbeats: [2] },
+  { numerator: 4, denominator: 4, pulses: [0, 2, 4, 6], backbeats: [2, 6] },
+  { numerator: 5, denominator: 4, pulses: [0, 2, 4, 6, 8], backbeats: [2, 8], secondaryKick: 6 },
+  { numerator: 6, denominator: 8, pulses: [0, 3], backbeats: [3] },
+  { numerator: 7, denominator: 8, pulses: [0, 2, 4], backbeats: [2], secondaryKick: 4 }
+];
 let scene = null;
 let playing = false;
+let playbackRequested = false;
 let noteTimer;
 let mixOutput;
+let drumOutput;
 let droneFrame;
 let droneBank;
 let wordGain;
@@ -195,14 +223,21 @@ const consonantFormants = {
   m: [250, 1000], n: [280, 1600], ng: [250, 2000]
 };
 const stopFrequencies = { b: 800, d: 2300, g: 1500, k: 1700, p: 950, t: 2900 };
-function randomMelody({ rootNote, shape, peak, attack, firstOctave, highestOctave }) {
-  const count = Math.floor(Math.random() * 5);
-  const starts = [0, 1, 2, 3, 4];
+
+function supportTone(scale) {
+  return [7, 8, 5, 6].find(interval => scale.notes.includes(interval)) ?? scale.notes[scale.notes.length - 1];
+}
+
+function randomMelody({ rootNote, shape, peak, attack, firstOctave, highestOctave }, scale, minimumMotifs) {
+  const count = minimumMotifs + Math.floor(Math.random() * (5 - minimumMotifs));
+  const degrees = scale.notes.length;
+  const starts = scale.notes.map((_, degree) => degree);
+  const support = scale.notes.indexOf(supportTone(scale));
   const motifs = Array.from({ length: count }, () => {
     const [start] = starts.splice(Math.floor(Math.random() * starts.length), 1);
-    const second = (start + 1 + Math.floor(Math.random() * 4)) % 5;
-    const third = (second + (Math.random() < 0.5 ? 1 : 4)) % 5;
-    const landing = Math.random() < 0.5 ? start : (start === 0 ? 2 : 0);
+    const second = (start + 1 + Math.floor(Math.random() * (degrees - 1))) % degrees;
+    const third = (second + (Math.random() < 0.5 ? 1 : degrees - 1)) % degrees;
+    const landing = Math.random() < 0.5 ? start : (start === 0 ? support : 0);
     const spacings = Array.from({ length: 3 }, () => 1 + Math.floor(Math.random() * 3));
     spacings.push(2);
     return { degrees: [start, second, third, landing], spacings };
@@ -220,11 +255,12 @@ function randomMelody({ rootNote, shape, peak, attack, firstOctave, highestOctav
   };
 }
 
-function randomDrone(bpm, mode) {
+function randomDrone(bpm, scale) {
   const tempoBias = 1 + (bpm - 48) / 46;
-  const colorDegree = [1, 2, 4][Math.floor(Math.random() * 3)];
-  const intervals = [Math.random() < 1 / 3 ? 12 : 0, Math.random() < 0.25 ? 19 : 7,
-    12 + scaleOptions[mode][colorDegree]];
+  const support = supportTone(scale);
+  const colorTones = scale.notes.filter(note => note !== 0 && note !== 6 && note !== support);
+  const intervals = [Math.random() < 1 / 3 ? 12 : 0, support + (Math.random() < 0.25 ? 12 : 0),
+    12 + colorTones[Math.floor(Math.random() * colorTones.length)]];
   return intervals.map((interval, index) => ({
     interval,
     shape: waveformNames[Math.floor(Math.random() * waveformNames.length)],
@@ -237,33 +273,43 @@ function randomDrone(bpm, mode) {
 function randomScene() {
   const bpm = 48 + Math.floor(Math.random() * (240 - 48 + 1));
   const tonic = 36 + Math.floor(Math.random() * 12);
-  const mode = Math.floor(Math.random() * 2);
+  const scaleChoices = scaleOptions.filter(option => option !== scene?.scale);
+  const scale = scaleChoices[Math.floor(Math.random() * scaleChoices.length)];
+  const meterChoices = timeSignatures.filter(option => option !== scene?.meter);
+  const meter = meterChoices[Math.floor(Math.random() * meterChoices.length)];
+  const stepsPerBar = meter.numerator * 8 / meter.denominator;
+  const nextBeatAt = audio.currentTime + 0.15;
   const leadShape = waveformNames[Math.floor(Math.random() * waveformNames.length)];
   return {
-    tonic, mode, bpm, leadShape,
-    drone: randomDrone(bpm, mode),
+    tonic, scale, bpm, leadShape, meter, stepsPerBar,
+    drone: randomDrone(bpm, scale),
     melody: randomMelody({ rootNote: tonic, shape: leadShape, peak: 0.055, attack: 0.025,
-      firstOctave: 1, highestOctave: 3 }),
+      firstOctave: 1, highestOctave: 3 }, scale, 1),
     bass: randomMelody({ rootNote: 30 + (tonic - 30) % 12, shape: Math.random() < 0.5 ? 'sine' : 'triangle',
-      peak: 0.062, attack: 0.016, firstOctave: 0, highestOctave: 0 }),
+      peak: 0.062, attack: 0.016, firstOctave: 0, highestOctave: 0 }, scale, 0),
     drumSet: {
       kickHz: 55 + Math.random() * 45,
       snareHz: [130 + Math.random() * 90, 230 + Math.random() * 130],
       hatHz: [4800 + Math.random() * 1100, 6500 + Math.random() * 1500, 8300 + Math.random() * 1700]
     },
-    nextBeatAt: audio.currentTime + 0.15,
+    nextBeatAt,
     drumStep: 0,
-    drumPattern: randomDrumBar(),
-    beatsUntilWord: 9 // Count the starting beat, then wait two full bars.
+    drumPattern: randomDrumBar(meter, stepsPerBar),
+    nextWordAt: nextBeatAt + stepsPerBar * 60 / bpm // Two full bars of eighth notes.
   };
 }
 
 function frequency(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
 
-function wordPitches(tonic, mode) {
-  // Keep all three chord tones in the speaking octave from A2 through G-sharp 3.
+function wordPitches(tonic, scale) {
+  // Keep three anchors in the speaking octave from A2 through G-sharp 3.
   const lowest = 45;
-  const chord = [0, mode ? 3 : 4, 7].map(interval => lowest + (tonic + interval + 12 - lowest) % 12);
+  const support = supportTone(scale);
+  const color = scale.notes.find(note => note === 3 || note === 4) ??
+    scale.notes.find(note => note > support && note !== 6) ??
+    scale.notes.find(note => note !== 0 && note !== support);
+  const chord = [0, color, support]
+    .map(interval => lowest + (tonic + interval + 12 - lowest) % 12);
   const pick = Math.random();
   const anchor = chord[pick < 0.6 ? 0 : pick < 0.8 ? 1 : 2];
   const [low, middle, high] = [...chord].sort((a, b) => a - b);
@@ -287,7 +333,7 @@ function speakWord(when, beatLength) {
   const stepsPerBeat = 8;
   const stepLength = beatLength / stepsPerBeat;
   let elapsedSteps = 0;
-  const { pitch, stressedPitch } = wordPitches(scene.tonic, scene.mode);
+  const { pitch, stressedPitch } = wordPitches(scene.tonic, scene.scale);
   const pitchAccent = entry.stressedVowel ?? entry.phonemes.findIndex(phoneme => vowelFormants[phoneme]);
   for (const [index, phoneme] of entry.phonemes.entries()) {
     const vowel = vowelFormants[phoneme];
@@ -381,13 +427,15 @@ function stopWord() {
   monitor.setWord('');
 }
 
-function randomDrumBar() {
-  const kicks = Array.from({ length: 8 }, (_, step) => step === 0 || Math.random() < (step % 2 ? 0.16 : 0.42));
-  const snares = Array.from({ length: 8 }, (_, step) =>
-    (step === 2 || step === 6) ? Math.random() < 0.78 : (step % 2 === 1 && Math.random() < 0.12));
-  const hats = Array.from({ length: 8 }, (_, step) => Math.random() < (step % 2 ? 0.48 : 0.78));
-  snares[2] = true;
-  snares[6] = Math.random() < 0.82;
+function randomDrumBar(meter, stepsPerBar) {
+  const kicks = [], snares = [], hats = [];
+  for (let step = 0; step < stepsPerBar; step++) {
+    const pulse = meter.pulses.includes(step);
+    kicks.push(step === 0 || step === meter.secondaryKick || Math.random() < (pulse ? 0.42 : 0.16));
+    snares.push(step === meter.backbeats[0] || (step === meter.backbeats[1] ? Math.random() < 0.82 :
+      !pulse && Math.random() < 0.12));
+    hats.push(Math.random() < (pulse ? 0.78 : 0.48));
+  }
   return { kicks, snares, hats };
 }
 
@@ -456,7 +504,7 @@ function pluck(midi, when, duration, voice) {
 }
 
 function playMelodyNote(voice, degree, octave, spacing, when, stepLength) {
-  const note = voice.rootNote + 12 * octave + scaleOptions[scene.mode][degree];
+  const note = voice.rootNote + 12 * octave + scene.scale.notes[degree];
   pluck(note, when, Math.min(0.7, stepLength * spacing * 7 / 8), voice);
 }
 
@@ -467,7 +515,7 @@ function playMelodyStep(melody, when, stepLength, accented) {
     if (melody.stepsUntilBlip > 0) --melody.stepsUntilBlip;
     if (accented && melody.stepsUntilBlip === 0) {
       const octave = melody.firstOctave + Math.floor(Math.random() * (melody.highestOctave - melody.firstOctave + 1));
-      playMelodyNote(melody, Math.floor(Math.random() * 5), octave, 2, when, stepLength);
+      playMelodyNote(melody, Math.floor(Math.random() * scene.scale.notes.length), octave, 2, when, stepLength);
       const delayHalfSeconds = count ? 3 + Math.floor(Math.random() * 4) : 2 * (2 + Math.floor(Math.random() * 3));
       melody.stepsUntilBlip = 1 + Math.floor(delayHalfSeconds * scene.bpm / 60);
     }
@@ -497,7 +545,7 @@ function tonalDrum(when, duration, level, frequencies, type, cutoff) {
   filter.frequency.value = cutoff;
   env.gain.setValueAtTime(level, when);
   env.gain.exponentialRampToValueAtTime(0.001, when + duration);
-  filter.connect(env).connect(mixOutput);
+  filter.connect(env).connect(drumOutput);
   for (const frequency of frequencies) {
     const osc = audio.createOscillator();
     osc.type = type;
@@ -517,18 +565,16 @@ function kick(when, baseFrequency, stepLength) {
   osc.frequency.exponentialRampToValueAtTime(baseFrequency * 0.65, when + duration * (0.13 / 0.23));
   env.gain.setValueAtTime(0.24, when);
   env.gain.exponentialRampToValueAtTime(0.001, when + duration * (0.22 / 0.23));
-  osc.connect(env).connect(mixOutput);
+  osc.connect(env).connect(drumOutput);
   osc.start(when);
   osc.stop(when + duration);
 }
 
-function playBeat(when, index, beatLength) {
-  const position = index % 8;
+function playBeat(when, position, beatLength, pulse) {
   const stepLength = beatLength / 2;
   const hasKick = scene.drumPattern.kicks[position];
   const hasSnare = scene.drumPattern.snares[position];
-  const quarterNote = position % 2 === 0;
-  if (quarterNote || hasKick || hasSnare) monitor.queueBeat(when, quarterNote, hasKick, hasSnare);
+  if (pulse || hasKick || hasSnare) monitor.queueBeat(when, pulse, hasKick, hasSnare);
   if (hasKick) kick(when, scene.drumSet.kickHz, stepLength);
   if (hasSnare) {
     tonalDrum(when, Math.min(0.16, stepLength), 0.09, scene.drumSet.snareHz, 'triangle', 900);
@@ -536,7 +582,7 @@ function playBeat(when, index, beatLength) {
   playMelodyStep(scene.melody, when, stepLength, hasKick || hasSnare);
   playMelodyStep(scene.bass, when, stepLength, hasKick || hasSnare);
   if (scene.drumPattern.hats[position]) {
-    tonalDrum(when, 0.035, position % 2 === 0 ? 0.02 : 0.013,
+    tonalDrum(when, 0.035, pulse ? 0.02 : 0.013,
       scene.drumSet.hatHz, 'square', 5000);
   }
 }
@@ -546,14 +592,15 @@ function schedule() {
   const now = audio.currentTime;
   const beatLength = 60 / scene.bpm;
   while (scene.nextBeatAt < now + 0.12) {
-    playBeat(scene.nextBeatAt, scene.drumStep, beatLength);
-    if (scene.drumStep % 2 === 0 && --scene.beatsUntilWord === 0) {
-      const gapBeats = Math.ceil((18 + Math.random() * 12) / beatLength);
+    const pulse = scene.meter.pulses.includes(scene.drumStep);
+    playBeat(scene.nextBeatAt, scene.drumStep, beatLength, pulse);
+    if (pulse && scene.nextBeatAt + 0.000001 >= scene.nextWordAt) {
+      const gapSeconds = 18 + Math.random() * 12;
       const beatsWithRoomForWord = scene.nextBeatAt >= now ? speakWord(scene.nextBeatAt, beatLength) : 0;
-      scene.beatsUntilWord = Math.max(gapBeats, beatsWithRoomForWord);
+      scene.nextWordAt = scene.nextBeatAt + Math.max(gapSeconds, beatsWithRoomForWord * beatLength);
     }
-    scene.drumStep = (scene.drumStep + 1) % 8;
-    if (scene.drumStep === 0) scene.drumPattern = randomDrumBar();
+    scene.drumStep = (scene.drumStep + 1) % scene.stepsPerBar;
+    if (scene.drumStep === 0) scene.drumPattern = randomDrumBar(scene.meter, scene.stepsPerBar);
     scene.nextBeatAt += beatLength / 2;
   }
   noteTimer = setTimeout(schedule, 40);
@@ -561,45 +608,72 @@ function schedule() {
 
 function updateSceneDisplay() {
   document.querySelector('#scene-tempo').textContent = scene.bpm;
+  document.querySelector('#scene-meter').textContent = `${scene.meter.numerator}/${scene.meter.denominator}`;
   document.querySelector('#scene-key').textContent = names[scene.tonic % 12];
-  document.querySelector('#scene-mode').textContent = scene.mode ? 'MIN' : 'MAJ';
+  document.querySelector('#scene-scale').textContent = scene.scale.name;
   monitor.setScene(scene);
 }
 
-playButton.addEventListener('click', async () => {
-  if (!playing) {
-    playButton.disabled = true;
+async function requestPlayback() {
+  if (playing) return;
+  playbackRequested = true;
+  if (audio.state !== 'running') {
     try {
       await audio.resume();
     } catch {
-      status.textContent = 'Audio unavailable';
+      if (playbackRequested && !playing && audio.state === 'closed') status.textContent = 'Audio unavailable';
       return;
-    } finally {
-      playButton.disabled = false;
     }
-    mixOutput = audio.createGain();
-    mixOutput.connect(analyser);
-    scene = randomScene();
-    playing = true;
-    startDrone();
-    updateSceneDisplay();
-    schedule();
-  } else {
-    playing = false;
-    clearTimeout(noteTimer);
-    cancelAnimationFrame(droneFrame);
-    stopWord();
-    if (droneBank) fadeDrone(droneBank, audio.currentTime, 0.009);
-    droneBank = undefined;
-    const previousOutput = mixOutput;
-    previousOutput.gain.setTargetAtTime(0, audio.currentTime, 0.009);
-    setTimeout(() => previousOutput.disconnect(), 60);
   }
+  if (!playbackRequested || playing || audio.state !== 'running') return;
+
+  document.removeEventListener('click', startOnInteraction);
+  document.removeEventListener('keydown', startOnInteraction);
+  mixOutput = audio.createGain();
+  mixOutput.connect(analyser);
+  drumOutput = audio.createGain();
+  drumOutput.gain.value = 0.72;
+  drumOutput.connect(mixOutput);
+  scene = randomScene();
+  playing = true;
+  startDrone();
+  updateSceneDisplay();
+  schedule();
+  updatePlaybackControls();
+}
+
+function stopPlayback() {
+  playbackRequested = false;
+  playing = false;
+  clearTimeout(noteTimer);
+  cancelAnimationFrame(droneFrame);
+  stopWord();
+  if (droneBank) fadeDrone(droneBank, audio.currentTime, 0.009);
+  droneBank = undefined;
+  const previousOutput = mixOutput;
+  previousOutput.gain.setTargetAtTime(0, audio.currentTime, 0.009);
+  setTimeout(() => previousOutput.disconnect(), 60);
+  updatePlaybackControls();
+}
+
+function updatePlaybackControls() {
   document.body.dataset.playing = playing;
   playLabel.textContent = playing ? 'Stop' : 'Play';
   randomizeButton.disabled = !playing;
   status.textContent = playing ? 'Playing' : 'Standby';
   monitor.setPlaying(playing);
+}
+
+function startOnInteraction(event) {
+  if (playButton.contains(event.target)) return;
+  if (event.type === 'keydown' && (event.repeat || event.key === 'Tab' || event.key === 'Escape' ||
+    event.ctrlKey || event.metaKey || event.altKey)) return;
+  requestPlayback();
+}
+
+playButton.addEventListener('click', () => {
+  if (playing) stopPlayback();
+  else requestPlayback();
 });
 
 randomizeButton.addEventListener('click', () => {
@@ -608,6 +682,10 @@ randomizeButton.addEventListener('click', () => {
   startDrone();
   updateSceneDisplay();
 });
+
+document.addEventListener('click', startOnInteraction);
+document.addEventListener('keydown', startOnInteraction);
+requestPlayback();
 </script>
 </body>
 </html>

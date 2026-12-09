@@ -161,7 +161,7 @@ function createSignalMonitor(audio, analyser) {
     while (pendingBeats.length && pendingBeats[0].when <= now) {
       const beat = pendingBeats.shift();
       if (animated && beat.when >= sceneStartedAt && now - beat.when <= 0.25) {
-        city.beat(beat.when - sceneStartedAt, beat.quarterNote, beat.hasKick, beat.hasSnare);
+        city.beat(beat.when - sceneStartedAt, beat.pulse, beat.hasKick, beat.hasSnare);
       }
     }
     city.draw(ctx, width, height, sceneTime, energy, camera, reflection);
@@ -216,10 +216,10 @@ function createSignalMonitor(audio, analyser) {
   canvas.setAttribute('aria-label', city.description);
 
   return {
-    queueBeat(when, quarterNote, hasKick, hasSnare) {
+    queueBeat(when, pulse, hasKick, hasSnare) {
       if (when < audio.currentTime - 0.25) return;
       if (pendingBeats.length >= 16) pendingBeats.shift();
-      pendingBeats.push({ when, quarterNote, hasKick, hasSnare });
+      pendingBeats.push({ when, pulse, hasKick, hasSnare });
     },
     setWord(text, startsAt, endsAt) {
       captionText.textContent = '';

@@ -6,16 +6,61 @@ import math
 import random
 import struct
 import wave
+from typing import NamedTuple, Tuple
 
 RATE = 32_000
-SCALES = ((0, 2, 4, 7, 9), (0, 3, 5, 7, 10))
+SCALES = (
+    ("Major pentatonic", (0, 2, 4, 7, 9)),
+    ("Minor pentatonic", (0, 3, 5, 7, 10)),
+    ("Major", (0, 2, 4, 5, 7, 9, 11)),
+    ("Natural minor", (0, 2, 3, 5, 7, 8, 10)),
+    ("Dorian", (0, 2, 3, 5, 7, 9, 10)),
+    ("Phrygian", (0, 1, 3, 5, 7, 8, 10)),
+    ("Lydian", (0, 2, 4, 6, 7, 9, 11)),
+    ("Mixolydian", (0, 2, 4, 5, 7, 9, 10)),
+    ("Harmonic minor", (0, 2, 3, 5, 7, 8, 11)),
+    ("Melodic minor", (0, 2, 3, 5, 7, 9, 11)),
+    ("Minor blues", (0, 3, 5, 6, 7, 10)),
+    ("Hirajoshi", (0, 2, 3, 7, 8)),
+    ("In Sen", (0, 1, 5, 7, 10)),
+    ("Iwato", (0, 1, 5, 6, 10)),
+    ("Whole tone", (0, 2, 4, 6, 8, 10)),
+    ("Hungarian minor", (0, 2, 3, 6, 7, 8, 11)),
+    ("Double harmonic", (0, 1, 4, 5, 7, 8, 11)),
+)
 NOTE_NAMES = ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+
+
+class TimeSignature(NamedTuple):
+    numerator: int
+    denominator: int
+    pulses: Tuple[int, ...]
+    first_snare: int
+    second_snare: int = -1
+    secondary_kick: int = -1
+
+    @property
+    def steps_per_bar(self):
+        return self.numerator * 8 // self.denominator
+
+
+TIME_SIGNATURES = (
+    TimeSignature(3, 4, (0, 2, 4), 2),
+    TimeSignature(4, 4, (0, 2, 4, 6), 2, 6),
+    TimeSignature(5, 4, (0, 2, 4, 6, 8), 2, 8, 6),
+    TimeSignature(6, 8, (0, 3), 3),
+    TimeSignature(7, 8, (0, 2, 4), 2, secondary_kick=4),
+)
 
 
 def c_div(numerator, denominator):
     """Integer division rounded toward zero, as in C++."""
     quotient = abs(numerator) // denominator
     return -quotient if numerator < 0 else quotient
+
+
+def support_tone(scale):
+    return next((interval for interval in (7, 8, 5, 6) if interval in scale), scale[-1])
 
 
 class Oscillator:
@@ -57,7 +102,7 @@ class Pluck(Oscillator):
 
 
 class Melody:
-    def __init__(self, rng, bpm, tonic, scale, first_octave=1, highest_octave=3):
+    def __init__(self, rng, bpm, tonic, scale, first_octave=1, highest_octave=3, minimum_motifs=0):
         self.rng = rng
         self.bpm = bpm
         self.tonic = tonic
@@ -65,10 +110,12 @@ class Melody:
         self.first_octave = first_octave
         self.highest_octave = highest_octave
         self.motifs = []
-        for start in rng.sample(range(5), rng.randrange(5)):
-            second = (start + rng.randrange(1, 5)) % 5
-            third = (second + rng.choice((1, 4))) % 5
-            landing = start if rng.randrange(2) else (2 if start == 0 else 0)
+        degrees = len(scale)
+        support_degree = scale.index(support_tone(scale))
+        for start in rng.sample(range(degrees), rng.randrange(minimum_motifs, 5)):
+            second = (start + rng.randrange(1, degrees)) % degrees
+            third = (second + rng.choice((1, degrees - 1))) % degrees
+            landing = start if rng.randrange(2) else (support_degree if start == 0 else 0)
             spacings = (rng.randrange(1, 4), rng.randrange(1, 4), rng.randrange(1, 4), 2)
             self.motifs.append(((start, second, third, landing), spacings))
         self.octave = rng.randint(first_octave, highest_octave)
@@ -114,13 +161,14 @@ def midi_hz(note):
     return 440 * 2 ** ((note - 69) / 12)
 
 
-def random_drum_bar(rng):
-    kicks = [step == 0 or rng.randrange(100) < (16 if step % 2 else 42) for step in range(8)]
-    snares = [rng.randrange(100) < 78 if step in (2, 6) else
-              (step % 2 == 1 and rng.randrange(100) < 12) for step in range(8)]
-    hats = [rng.randrange(100) < (48 if step % 2 else 78) for step in range(8)]
-    snares[2] = True
-    snares[6] = rng.randrange(100) < 82
+def random_drum_bar(rng, meter):
+    kicks, snares, hats = [], [], []
+    for step in range(meter.steps_per_bar):
+        pulse = step in meter.pulses
+        kicks.append(step == 0 or step == meter.secondary_kick or rng.randrange(100) < (42 if pulse else 16))
+        snares.append(step == meter.first_snare or (rng.randrange(100) < 82 if step == meter.second_snare
+                                                   else not pulse and rng.randrange(100) < 12))
+        hats.append(rng.randrange(100) < (78 if pulse else 48))
     return kicks, snares, hats
 
 
@@ -140,14 +188,17 @@ def render(path, seconds, seed):
     kick, snare_a, snare_b, hat_a, hat_b, hat_c = (Oscillator(tables[0]) for _ in range(6))
 
     tonic = 36 + rng.randrange(12)
-    mode = rng.randrange(2)
+    scale_name, scale = rng.choice(SCALES)
     bpm = rng.randrange(48, 241)
+    meter = rng.choice(TIME_SIGNATURES)
+    steps_per_bar = meter.steps_per_bar
     beat = RATE * 60 // bpm
     step_length = beat // 2
     tempo_bias = 1 + (bpm - 48) / 46
-    scale = SCALES[mode]
-    intervals = (12 if rng.randrange(3) == 0 else 0, 19 if rng.randrange(4) == 0 else 7,
-                 12 + scale[rng.choice((1, 2, 4))])
+    support = support_tone(scale)
+    color_tones = tuple(note for note in scale if note not in (0, 6, support))
+    intervals = (12 if rng.randrange(3) == 0 else 0, support + (12 if rng.randrange(4) == 0 else 0),
+                 12 + rng.choice(color_tones))
     drone = []
     swell_seconds = []
     for interval, minimum, length, level in zip(intervals, (24, 20, 18), (52, 48, 40), (18, 12, 8)):
@@ -177,8 +228,8 @@ def render(path, seconds, seed):
     kick_length = min(RATE // 5, beat // 2)
     snare_length = min(RATE * 16 // 100, beat // 2)
     hat_length = RATE * 35 // 1000
-    kick_pattern, snare_pattern, hat_pattern = random_drum_bar(rng)
-    melody_pattern = Melody(rng, bpm, tonic, scale)
+    kick_pattern, snare_pattern, hat_pattern = random_drum_bar(rng, meter)
+    melody_pattern = Melody(rng, bpm, tonic, scale, minimum_motifs=1)
     bass_pattern = Melody(rng, bpm, 30 + (tonic - 30) % 12, scale, 0, 0)
     sample_count = seconds * RATE
     with wave.open(path, "wb") as output:
@@ -191,7 +242,7 @@ def render(path, seconds, seed):
             if gain < 2048:
                 gain += 1
             if not beat_remaining:
-                step = drum_step % 8
+                step = drum_step
                 if kick_pattern[step]:
                     kick_remaining = kick_length
                 if snare_pattern[step]:
@@ -206,9 +257,9 @@ def render(path, seconds, seed):
                 if bass_note is not None:
                     bass.trigger(bass_note, step_length)
                 beat_remaining = step_length
-                drum_step += 1
-                if step == 7:
-                    kick_pattern, snare_pattern, hat_pattern = random_drum_bar(rng)
+                drum_step = (step + 1) % steps_per_bar
+                if drum_step == 0:
+                    kick_pattern, snare_pattern, hat_pattern = random_drum_bar(rng, meter)
 
             bed = 0
             for tone, swell, level in drone:
@@ -226,7 +277,7 @@ def render(path, seconds, seed):
                 hat_mix = hat_a.sample() + hat_b.sample() + hat_c.sample()
                 drums += c_div(c_div(hat_mix * hat_remaining, hat_length), 40)
                 hat_remaining -= 1
-            sample = bed + c_div(lead.sample(), 32) + c_div(bass.sample(), 18) + drums
+            sample = bed + c_div(lead.sample(), 32) + c_div(bass.sample(), 18) + c_div(drums * 72, 100)
             sample = c_div(sample * gain, 2048)
             sample = max(-32768, min(32767, sample))
             chunk.extend(struct.pack("<h", sample))
@@ -238,8 +289,9 @@ def render(path, seconds, seed):
         if chunk:
             output.writeframesraw(chunk)
 
-    print(f"Saved {path}: {NOTE_NAMES[tonic % 12]} {'minor' if mode else 'major'} pentatonic, "
-          f"{bpm} BPM, drone swells {swell_seconds}s, {len(melody_pattern.motifs)} lead motifs, "
+    print(f"Saved {path}: {NOTE_NAMES[tonic % 12]} {scale_name}, "
+          f"{bpm} BPM in {meter.numerator}/{meter.denominator}, drone swells {swell_seconds}s, "
+          f"{len(melody_pattern.motifs)} lead motifs, "
           f"{len(bass_pattern.motifs)} bass motifs, {seconds}s audio")
 
 

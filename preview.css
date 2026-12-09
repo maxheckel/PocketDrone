@@ -238,9 +238,9 @@ canvas {
   font-size: 1.25rem;
   line-height: 1.1;
 }
-.scene small { color: var(--muted); font-size: .6rem; }
+.scene small { color: var(--muted); font-size: .7rem; }
 
-@media (max-width: 680px) {
+@media (max-width: 740px) {
   .controls {
     grid-template-columns: 1fr auto;
     grid-template-areas: "transport scene" "meter meter";
@@ -256,7 +256,7 @@ canvas {
   .transport-icon { width: 1.3rem; height: 1.3rem; }
   .play { min-width: 4.45rem; }
 }
-@media (max-width: 335px) {
+@media (max-width: 455px) {
   .controls { grid-template-columns: 1fr; grid-template-areas: "transport" "meter" "scene"; }
   .scene { justify-self: start; }
 }
