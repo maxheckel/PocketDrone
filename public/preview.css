@@ -109,6 +109,7 @@ canvas {
 .transport { display: flex; gap: .45rem; justify-self: start; }
 .transport button {
   min-height: 2.8rem;
+  touch-action: manipulation;
   padding: .25rem .7rem .25rem .3rem;
   display: inline-flex;
   align-items: center;

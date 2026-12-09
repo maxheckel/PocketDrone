@@ -627,13 +627,13 @@ function createSynth(audio, mixOutput, monitor) {
     }
   }
 
-  function schedule(scene, endAt, lastWordAt = Infinity) {
+  function schedule(scene, endAt) {
     const now = audio.currentTime;
     const beatLength = 60 / scene.bpm;
     while (scene.nextBeatAt < endAt) {
       const pulse = scene.meter.pulses.includes(scene.drumStep);
       playBeat(scene, scene.nextBeatAt, scene.drumStep, beatLength, pulse);
-      if (pulse && scene.nextBeatAt < lastWordAt && scene.nextBeatAt + 0.000001 >= scene.nextWordAt) {
+      if (pulse && scene.nextBeatAt + 0.000001 >= scene.nextWordAt) {
         const gapSeconds = 18 + Math.random() * 12;
         const beatsWithRoomForWord = scene.nextBeatAt >= now ? speakWord(scene, scene.nextBeatAt, beatLength) : 0;
         scene.nextWordAt = scene.nextBeatAt + Math.max(gapSeconds, beatsWithRoomForWord * beatLength);

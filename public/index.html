@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101110">
   <title>Pocket Drone — Procedural Audio Console</title>
-  <link rel="stylesheet" href="preview.css?v=2">
+  <link rel="stylesheet" href="preview.css?v=3">
 </head>
 <body>
   <main class="shell">
@@ -21,7 +21,7 @@
         </button>
         <button id="randomize" class="randomize" type="button" disabled>
           <span class="transport-icon randomize-icon" aria-hidden="true">↻</span>
-          <span id="randomize-label">Randomize</span>
+          <span>Randomize</span>
         </button>
         <span id="status" class="visually-hidden" role="status"></span>
       </div>
@@ -42,39 +42,26 @@
 <script src="signal-terrain.js"></script>
 <script src="signal-moon.js"></script>
 <script src="signal-flock.js"></script>
-<script src="visualizer.js"></script>
-<audio id="mobile-audio" preload="auto" playsinline loop hidden></audio>
-<script src="synth.js"></script>
-<script src="mobile-playback.js?v=2"></script>
+<script src="visualizer.js?v=2"></script>
+<script src="synth.js?v=2"></script>
 <script>
-const media = document.querySelector('#mobile-audio');
-const mobile = supportsMobilePlayback() ? createMobilePlayback(media) : null;
-const audio = mobile ? null : new (window.AudioContext || window.webkitAudioContext)();
-const analyser = audio?.createAnalyser();
-if (analyser) {
-  analyser.fftSize = 4096;
-  analyser.minDecibels = -88;
-  analyser.maxDecibels = -24;
-  analyser.connect(audio.destination);
-}
-const monitor = createSignalMonitor(mobile || audio, analyser, mobile);
+const audio = new (window.AudioContext || window.webkitAudioContext)();
+const analyser = audio.createAnalyser();
+analyser.fftSize = 4096;
+analyser.minDecibels = -88;
+analyser.maxDecibels = -24;
+analyser.connect(audio.destination);
+const monitor = createSignalMonitor(audio, analyser);
 const playButton = document.querySelector('#play');
 const playLabel = document.querySelector('#play-label');
 const randomizeButton = document.querySelector('#randomize');
-const randomizeLabel = document.querySelector('#randomize-label');
 const status = document.querySelector('#status');
 let scene;
 let playbackRequested = false;
 let noteTimer;
-let mixOutput;
 let synth;
 let droneBank;
 let suspending;
-let preparing = false;
-let preparationFailed = false;
-let readyMobileTrack;
-let mobileRender;
-let randomizeRequest;
 
 function startDrone() {
   const now = audio.currentTime;
@@ -87,7 +74,10 @@ function startDrone() {
 function scheduleNotes() {
   noteTimer = undefined;
   if (!playbackRequested || audio.state !== 'running') return;
-  synth.schedule(scene, audio.currentTime + 0.12);
+  const now = audio.currentTime;
+  // Resume from the next unscheduled beat after a long timer interruption.
+  if (scene.nextBeatAt < now - 0.25) scene.nextBeatAt = now + 0.015;
+  synth.schedule(scene, now + 0.12);
   noteTimer = setTimeout(scheduleNotes, 40);
 }
 
@@ -117,17 +107,6 @@ function primeAudioOutput() {
 }
 
 async function requestPlayback(event) {
-  if (mobile) {
-    if (!scene) return;
-    setAudioSession('playback');
-    try {
-      await media.play();
-    } catch {
-      if (media.paused) setAudioSession('auto');
-      updatePlaybackControls();
-    }
-    return;
-  }
   if (audible()) return;
   playbackRequested = true;
   if (event?.isTrusted) setAudioSession('playback');
@@ -143,7 +122,7 @@ async function requestPlayback(event) {
   if (!playbackRequested || audio.state !== 'running') return;
   setAudioSession('playback');
   if (!scene) {
-    mixOutput = audio.createGain();
+    const mixOutput = audio.createGain();
     mixOutput.connect(analyser);
     synth = createSynth(audio, mixOutput, monitor);
     scene = randomScene(null, audio.currentTime + 0.15);
@@ -156,12 +135,6 @@ async function requestPlayback(event) {
 }
 
 async function pausePlayback() {
-  if (mobile) {
-    randomizeRequest = undefined;
-    media.pause();
-    updatePlaybackControls();
-    return;
-  }
   playbackRequested = false;
   clearTimeout(noteTimer);
   noteTimer = undefined;
@@ -178,87 +151,19 @@ async function pausePlayback() {
 }
 
 function audible() {
-  return mobile ? !media.paused && !media.error : Boolean(scene && playbackRequested && audio.state === 'running');
+  return Boolean(scene && playbackRequested && audio.state === 'running');
 }
 
 function updatePlaybackControls() {
   const running = audible();
-  const hasStarted = mobile ? media.currentTime > 0 : Boolean(scene);
   document.body.dataset.playing = running;
-  playButton.disabled = Boolean(mobile && preparing && !scene);
-  playLabel.textContent = running ? 'Pause' : preparing ? 'Preparing…' :
-    preparationFailed && mobile ? 'Retry' : hasStarted ? 'Resume' : 'Play';
-  randomizeButton.disabled = !running || Boolean(randomizeRequest);
-  randomizeLabel.textContent = randomizeRequest ? 'Randomizing…' : 'Randomize';
-  status.textContent = preparationFailed ? 'Audio unavailable' : '';
+  playLabel.textContent = running ? 'Pause' : scene ? 'Resume' : 'Play';
+  randomizeButton.disabled = !running;
   monitor.setPlaying(running);
 }
 
-async function prepareMobileTrack() {
-  if (preparing) return;
-  preparing = true;
-  preparationFailed = false;
-  updatePlaybackControls();
-  try {
-    const recording = readyMobileTrack ?? await renderNextMobileTrack();
-    if (recording) await loadMobileTrack(recording);
-    else preparationFailed = true;
-  } finally {
-    preparing = false;
-    updatePlaybackControls();
-    prepareNextTrackWhenVisible();
-  }
-}
-
-function renderNextMobileTrack() {
-  if (!mobileRender) {
-    mobileRender = renderMobileTrack(randomScene(scene, 0))
-      .then(recording => readyMobileTrack = recording, () => null)
-      .finally(() => mobileRender = undefined);
-  }
-  return mobileRender;
-}
-
-function prepareNextTrackWhenVisible() {
-  if (scene && !media.error && !readyMobileTrack && document.visibilityState === 'visible') {
-    renderNextMobileTrack();
-  }
-}
-
-function loadMobileTrack(recording) {
-  readyMobileTrack = undefined;
-  mobile.load(recording);
-  scene = recording.scene;
-  // On a cache hit this runs inside the tap, satisfying Safari's playback gesture requirement.
-  const starting = requestPlayback();
-  updateSceneDisplay(scene);
-  return starting;
-}
-
-async function randomizeMobileTrack() {
-  if (randomizeRequest || !audible()) return;
-  if (readyMobileTrack) {
-    await loadMobileTrack(readyMobileTrack);
-    prepareNextTrackWhenVisible();
-    return;
-  }
-
-  const request = {};
-  randomizeRequest = request;
-  updatePlaybackControls();
-  const recording = await renderNextMobileTrack();
-  if (randomizeRequest !== request) return;
-  randomizeRequest = undefined;
-  if (recording && audible()) {
-    await loadMobileTrack(recording);
-    prepareNextTrackWhenVisible();
-  }
-  updatePlaybackControls();
-  if (!recording) status.textContent = 'Could not randomize. Try again.';
-}
-
 function startOnInteraction(event) {
-  if (playButton.contains(event.target)) return;
+  if (scene || event.target.closest?.('.controls')) return;
   if (event.type === 'keydown' && (event.repeat || event.key === 'Tab' || event.key === 'Escape' ||
     event.ctrlKey || event.metaKey || event.altKey)) return;
   requestPlayback(event);
@@ -266,62 +171,31 @@ function startOnInteraction(event) {
 
 playButton.addEventListener('click', event => {
   if (audible()) pausePlayback();
-  else if (mobile && (!scene || media.error)) prepareMobileTrack();
   else requestPlayback(event);
 });
 
-if (mobile) {
-  media.addEventListener('playing', () => {
-    setAudioSession('playback');
-    if (navigator.mediaSession && window.MediaMetadata && !navigator.mediaSession.metadata) {
-      navigator.mediaSession.metadata = new MediaMetadata({ title: 'Pocket Drone' });
-    }
-    updatePlaybackControls();
-    prepareNextTrackWhenVisible();
-  });
-  media.addEventListener('pause', () => {
-    randomizeRequest = undefined;
-    if (!preparing) setAudioSession('auto');
-    updatePlaybackControls();
-  });
-  media.addEventListener('error', () => {
-    randomizeRequest = undefined;
-    preparationFailed = true;
-    updatePlaybackControls();
-  });
-  document.addEventListener('visibilitychange', prepareNextTrackWhenVisible);
-  prepareMobileTrack();
-} else {
-  audio.addEventListener('statechange', () => {
-    if (!scene) return;
-    if (noteTimer === undefined && audio.state === 'running') scheduleNotes();
-    updatePlaybackControls();
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && playbackRequested && audio.state !== 'running') {
-      requestPlayback();
-    }
-  });
-  requestPlayback();
-}
+audio.addEventListener('statechange', () => {
+  if (!scene) return;
+  if (noteTimer === undefined && audio.state === 'running') scheduleNotes();
+  updatePlaybackControls();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && playbackRequested && audio.state !== 'running') {
+    requestPlayback();
+  }
+});
 
 randomizeButton.addEventListener('click', () => {
-  if (mobile) {
-    randomizeMobileTrack();
-    return;
-  }
   synth.stopWord();
   scene = randomScene(scene, audio.currentTime + 0.15);
   startDrone();
   updateSceneDisplay(scene);
 });
 
-document.addEventListener('click', event => {
-  if (!event.target.closest('.controls') && (!scene || (mobile && media.currentTime === 0))) startOnInteraction(event);
-});
-document.addEventListener('keydown', event => {
-  if (!event.target.closest?.('.controls') && (!scene || (mobile && media.currentTime === 0))) startOnInteraction(event);
-});
+document.addEventListener('click', startOnInteraction);
+document.addEventListener('keydown', startOnInteraction);
+requestPlayback();
 </script>
 </body>
 </html>
