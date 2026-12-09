@@ -2,7 +2,7 @@
 
 A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap the button for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter. The drone uses three quiet tones with independently timed swells, varied chord voicings, and waveforms softened with sine tones. Faster tempos favor shorter swells.
 
-The bass and blips share one of 17 scales, with independent patterns in different pitch ranges. Scales include Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Every scene has one to four recurring lead motifs, and the bass can generate up to four of its own. Both voices play single notes between motifs. Motifs start on a kick or snare, and high motifs can shift by an octave. The web preview displays the tonic, scale, and time signature. Each press fades the old scene out before the new one starts.
+The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each scene generates three to five motifs, each two to four bars long, with a rest in the lead and a short cadence before the next motif. The bass follows the same pitches in a lower register, using its own rhythm. Each motif has its own drum pattern. The song brings back its opening theme and reshuffles its middle sections after each full pass. The web preview displays the tonic, scale, and time signature. Each press on the Pico fades out before starting a new song.
 
 ## Assemble
 

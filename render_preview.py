@@ -84,77 +84,20 @@ class Pluck(Oscillator):
         self.remaining = 0
         self.duration = 0
 
-    def trigger(self, event, step_length):
-        note, spacing = event
+    def trigger(self, note, duration, peak=256):
         self.tune(midi_hz(note))
-        self.duration = min(RATE * 7 // 10, step_length * spacing * 7 // 8)
-        self.remaining = self.duration
+        self.duration = self.remaining = duration
+        self.peak = peak
 
     def sample(self):
         if not self.remaining:
             return 0
-        attack = min(self.attack_length, self.duration - self.remaining) * 256 // self.attack_length
+        attack = min(self.attack_length, self.duration - self.remaining) * self.peak // self.attack_length
         decay = self.remaining * 256 // self.duration
         self.remaining -= 1
         value = c_div(super().sample() * attack, 256)
         value = c_div(value * decay, 256)
         return c_div(value * decay, 256)
-
-
-class Melody:
-    def __init__(self, rng, bpm, tonic, scale, first_octave=1, highest_octave=3, minimum_motifs=0):
-        self.rng = rng
-        self.bpm = bpm
-        self.tonic = tonic
-        self.scale = scale
-        self.first_octave = first_octave
-        self.highest_octave = highest_octave
-        self.motifs = []
-        degrees = len(scale)
-        support_degree = scale.index(support_tone(scale))
-        for start in rng.sample(range(degrees), rng.randrange(minimum_motifs, 5)):
-            second = (start + rng.randrange(1, degrees)) % degrees
-            third = (second + rng.choice((1, degrees - 1))) % degrees
-            landing = start if rng.randrange(2) else (support_degree if start == 0 else 0)
-            spacings = (rng.randrange(1, 4), rng.randrange(1, 4), rng.randrange(1, 4), 2)
-            self.motifs.append(((start, second, third, landing), spacings))
-        self.octave = rng.randint(first_octave, highest_octave)
-        self.phrase_octave = self.octave
-        self.next_motif = 0
-        self.index = 0
-        self.steps_until_note = rng.randrange(2, 6)
-        self.steps_until_blip = 2
-
-    def step(self, accented):
-        if self.steps_until_note > 0:
-            self.steps_until_note -= 1
-        if not self.motifs or (self.index == 0 and self.steps_until_note > 2):
-            if self.steps_until_blip > 0:
-                self.steps_until_blip -= 1
-            if accented and self.steps_until_blip == 0:
-                octave = self.rng.randint(self.first_octave, self.highest_octave)
-                note = self.tonic + 12 * octave + self.rng.choice(self.scale)
-                delay_half_seconds = self.rng.randrange(3, 7) if self.motifs else 2 * self.rng.randrange(2, 5)
-                self.steps_until_blip = 1 + delay_half_seconds * self.bpm // 60
-                return note, 2
-        if not self.motifs or self.steps_until_note > 0 or (self.index == 0 and not accented):
-            return None
-
-        degrees, spacings = self.motifs[self.next_motif]
-        note = self.tonic + 12 * self.phrase_octave + self.scale[degrees[self.index]]
-        spacing = spacings[self.index]
-        self.index += 1
-        if self.index < len(degrees):
-            self.steps_until_note = spacing
-        else:
-            self.index = 0
-            self.next_motif = (self.next_motif + 1) % len(self.motifs)
-            self.steps_until_note = 4 + self.rng.randrange(5, 12) * self.bpm // 30
-            self.steps_until_blip = self.rng.randrange(2, 5)
-            self.phrase_octave = self.octave
-            if self.first_octave < self.highest_octave and self.rng.random() < 0.25:
-                self.phrase_octave += -1 if self.octave == self.highest_octave else 1
-        return note, spacing
 
 
 def midi_hz(note):
@@ -170,6 +113,139 @@ def random_drum_bar(rng, meter):
                                                    else not pulse and rng.randrange(100) < 12))
         hats.append(rng.randrange(100) < (78 if pulse else 48))
     return kicks, snares, hats
+
+
+class Motif(NamedTuple):
+    lead: list
+    bass: list
+    drums: tuple
+
+
+class Section(NamedTuple):
+    motif: Motif
+    octave: int
+    fill_step: int
+    fill_degree: int
+
+
+def phrase_notes(positions, degrees, length):
+    notes = [None] * length
+    for step, end, degree in zip(positions, positions[1:] + [length], degrees):
+        notes[step] = (degree, end - step)
+    return notes
+
+
+def random_motif(rng, start, bpm, scale, meter):
+    steps_per_bar = meter.steps_per_bar
+    bars = (3 if bpm >= 152 else 2) + (rng.random() < 0.42)
+    length = bars * steps_per_bar
+    rest_start = length // 2 - 1 + rng.randrange(2)
+    rest_length = 3 if length >= 21 else 2
+    rest_end = rest_start + rest_length
+    last_note = length - 4
+    count = min(3 + 2 * bars + rng.randrange(2), last_note + 1 - rest_length)
+    slots = [step for step in range(1, last_note) if not rest_start <= step < rest_end]
+    slots.sort(key=lambda step: rng.random() * (1.45 if step % steps_per_bar in meter.pulses else 1), reverse=True)
+    positions = [0, *sorted(slots[:count - 2]), last_note]
+
+    degrees = [start]
+    answer = next(i for i, step in enumerate(positions) if step >= rest_end)
+    direction = rng.choice((-1, 1))
+    for i in range(1, count - 1):
+        if i == answer or (i == answer + 1 and rng.random() < 0.7):
+            degrees.append(degrees[i - answer])
+        else:
+            jump = 1 + (rng.random() < 0.3) + (rng.random() < 0.14)
+            pitch = degrees[-1] + jump * (direction if rng.random() < 0.63 else -direction)
+            degrees.append(max(0, min(len(scale) - 1, pitch)))
+    degrees.append(0 if start == 0 or rng.random() < 0.6 else scale.index(support_tone(scale)))
+    lead = phrase_notes(positions, degrees, length)
+    for step in positions:
+        degree, spacing = lead[step]
+        if step < rest_start:
+            lead[step] = degree, min(spacing, rest_start - step)
+    lead[last_note] = degrees[-1], 2
+
+    bass_positions = []
+    for bar in range(bars):
+        downbeat = bar * steps_per_bar
+        pulse = rng.choice(meter.pulses[1:])
+        bass_positions.append(downbeat)
+        if pulse > 2 and rng.random() < 0.3:
+            bass_positions.append(downbeat + pulse - 1)
+        bass_positions.append(downbeat + pulse)
+    bass_degrees = []
+    melody_index = 0
+    for step in bass_positions:
+        while melody_index + 1 < count and positions[melody_index + 1] <= step:
+            melody_index += 1
+        bass_degrees.append(degrees[melody_index])
+    bass = phrase_notes(bass_positions, bass_degrees, length)
+    return Motif(lead, bass, tuple(random_drum_bar(rng, meter) for _ in range(bars)))
+
+
+class Song:
+    def __init__(self, rng, bpm, tonic, scale, meter, step_length):
+        self.rng = rng
+        self.tonic = tonic
+        self.scale = scale
+        self.steps_per_bar = meter.steps_per_bar
+        self.step_length = step_length
+        self.bass_root = 30 + (tonic - 30) % 12
+        starts = [0, *rng.sample(range(1, len(scale)), rng.randrange(2, 5))]
+        self.motifs = [random_motif(rng, start, bpm, scale, meter) for start in starts]
+        self.octave = rng.randrange(1, 4)
+        self.sections = self.arrange()
+        self.index = self.position = 0
+
+    def arrange(self):
+        theme, *middle = self.motifs
+        self.rng.shuffle(middle)
+        order = [theme]
+        for motif in middle:
+            order.append(motif)
+            if self.rng.random() < 0.35:
+                order.append(motif)
+        order.insert(self.rng.randrange(2, len(order)), theme)
+        order.append(theme)
+        sections = []
+        for index, motif in enumerate(order):
+            octave = self.octave
+            if index and self.rng.random() < 0.28:
+                octave += 1 if octave == 1 else -1 if octave == 3 else self.rng.choice((-1, 1))
+            fill_step = len(motif.lead) - 1 - self.rng.randrange(2) if self.rng.random() < 0.55 else -1
+            sections.append(Section(motif, octave, fill_step, self.rng.randrange(len(self.scale))))
+        return sections
+
+    def step(self):
+        section = self.sections[self.index]
+        motif = section.motif
+        bar, beat = divmod(self.position, self.steps_per_bar)
+        kicks, snares, hats = motif.drums[bar]
+        kick, snare, hat = kicks[beat], snares[beat], hats[beat]
+        lead_note = motif.lead[self.position]
+        bass_note = motif.bass[self.position]
+        lead_event = bass_event = None
+        if lead_note:
+            degree, spacing = lead_note
+            duration = min(RATE * 7 // 10, self.step_length * spacing * 7 // 8)
+            lead_event = self.tonic + 12 * section.octave + self.scale[degree], duration
+        elif self.position == section.fill_step and (kick or snare):
+            lead_event = (self.tonic + 12 * section.octave + self.scale[section.fill_degree],
+                          self.step_length * 3 // 4, 174)
+        if bass_note:
+            degree, spacing = bass_note
+            duration = min(RATE * 105 // 100, self.step_length * spacing * 7 // 8)
+            bass_event = self.bass_root + self.scale[degree], duration
+
+        self.position += 1
+        if self.position == len(motif.lead):
+            self.position = 0
+            self.index += 1
+            if self.index == len(self.sections):
+                self.index = 0
+                self.sections = self.arrange()
+        return kick, snare, hat, lead_event, bass_event
 
 
 def render(path, seconds, seed):
@@ -191,7 +267,6 @@ def render(path, seconds, seed):
     scale_name, scale = rng.choice(SCALES)
     bpm = rng.randrange(48, 241)
     meter = rng.choice(TIME_SIGNATURES)
-    steps_per_bar = meter.steps_per_bar
     beat = RATE * 60 // bpm
     step_length = beat // 2
     tempo_bias = 1 + (bpm - 48) / 46
@@ -217,20 +292,15 @@ def render(path, seconds, seed):
     hat_a.tune(rng.randrange(4600, 6201))
     hat_b.tune(rng.randrange(6500, 8101))
     hat_c.tune(rng.randrange(8400, 10001))
-    for hat in (hat_a, hat_b, hat_c):
-        hat.table = tables[3]
     lead = Pluck(tables[rng.randrange(4)], 256)
     bass = Pluck(tables[rng.randrange(2)], 512)
     gain = 0
     beat_remaining = 0
-    drum_step = 0
     kick_remaining = snare_remaining = hat_remaining = 0
     kick_length = min(RATE // 5, beat // 2)
     snare_length = min(RATE * 16 // 100, beat // 2)
     hat_length = RATE * 35 // 1000
-    kick_pattern, snare_pattern, hat_pattern = random_drum_bar(rng, meter)
-    melody_pattern = Melody(rng, bpm, tonic, scale, minimum_motifs=1)
-    bass_pattern = Melody(rng, bpm, 30 + (tonic - 30) % 12, scale, 0, 0)
+    song = Song(rng, bpm, tonic, scale, meter, step_length)
     sample_count = seconds * RATE
     with wave.open(path, "wb") as output:
         output.setnchannels(1)
@@ -238,28 +308,22 @@ def render(path, seconds, seed):
         output.setframerate(RATE)
         chunk = bytearray()
 
-        for _ in range(sample_count):
-            if gain < 2048:
+        for frame in range(sample_count):
+            if gain < 2048 and frame % 32 == 31:
                 gain += 1
             if not beat_remaining:
-                step = drum_step
-                if kick_pattern[step]:
+                hit_kick, hit_snare, hit_hat, lead_event, bass_event = song.step()
+                if hit_kick:
                     kick_remaining = kick_length
-                if snare_pattern[step]:
+                if hit_snare:
                     snare_remaining = snare_length
-                if hat_pattern[step]:
+                if hit_hat:
                     hat_remaining = hat_length
-                accented = kick_pattern[step] or snare_pattern[step]
-                lead_note = melody_pattern.step(accented)
-                if lead_note is not None:
-                    lead.trigger(lead_note, step_length)
-                bass_note = bass_pattern.step(accented)
-                if bass_note is not None:
-                    bass.trigger(bass_note, step_length)
+                if lead_event:
+                    lead.trigger(*lead_event)
+                if bass_event:
+                    bass.trigger(*bass_event)
                 beat_remaining = step_length
-                drum_step = (step + 1) % steps_per_bar
-                if drum_step == 0:
-                    kick_pattern, snare_pattern, hat_pattern = random_drum_bar(rng, meter)
 
             bed = 0
             for tone, swell, level in drone:
@@ -291,8 +355,7 @@ def render(path, seconds, seed):
 
     print(f"Saved {path}: {NOTE_NAMES[tonic % 12]} {scale_name}, "
           f"{bpm} BPM in {meter.numerator}/{meter.denominator}, drone swells {swell_seconds}s, "
-          f"{len(melody_pattern.motifs)} lead motifs, "
-          f"{len(bass_pattern.motifs)} bass motifs, {seconds}s audio")
+          f"{len(song.motifs)} shared motifs, {seconds}s audio")
 
 
 def main():

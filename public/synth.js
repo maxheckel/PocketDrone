@@ -171,19 +171,21 @@ function phraseNotes(positions, degrees, length) {
 function randomMotif(start, scale, meter, stepsPerBar, bpm) {
   const bars = (bpm >= 152 ? 3 : 2) + Number(Math.random() < 0.42);
   const length = bars * stepsPerBar;
-  const count = 4 + 2 * bars + Math.floor(Math.random() * 3);
-  const lastNote = length - 3;
+  const restStart = Math.floor(length / 2) - 1 + Math.floor(Math.random() * 2);
+  const restLength = length >= 21 ? 3 : 2;
+  const lastNote = length - 4;
+  const count = Math.min(3 + 2 * bars + Math.floor(Math.random() * 2), lastNote + 1 - restLength);
   const slots = Array.from({ length: lastNote - 1 }, (_, index) => {
     const step = index + 1;
     const weight = Math.random() * (meter.pulses.includes(step % stepsPerBar) ? 1.45 : 1);
     return { step, weight };
-  });
+  }).filter(({ step }) => step < restStart || step >= restStart + restLength);
   slots.sort((a, b) => b.weight - a.weight);
   const positions = [0, ...slots.slice(0, count - 2).map(slot => slot.step).sort((a, b) => a - b), lastNote];
 
   // The second half recalls the opening before resolving to a chord tone.
   const degrees = [start];
-  const answer = Math.ceil(count / 2);
+  const answer = positions.findIndex(step => step >= restStart + restLength);
   const direction = Math.random() < 0.5 ? -1 : 1;
   for (let note = 1; note < count - 1; note++) {
     if (note === answer || (note === answer + 1 && Math.random() < 0.7)) {
@@ -209,9 +211,14 @@ function randomMotif(start, scale, meter, stepsPerBar, bpm) {
     while ((positions[melodyIndex + 1] ?? length) <= step) melodyIndex++;
     return degrees[melodyIndex];
   });
+  const lead = phraseNotes(positions, degrees, length);
+  for (const step of positions) {
+    if (step < restStart) lead[step].spacing = Math.min(lead[step].spacing, restStart - step);
+  }
+  lead[lastNote].spacing = 2;
   return {
     length,
-    lead: phraseNotes(positions, degrees, length),
+    lead,
     bass: phraseNotes(bassPositions, bassDegrees, length),
     drums: Array.from({ length: bars }, () => randomDrumBar(meter, stepsPerBar))
   };
@@ -231,7 +238,7 @@ function arrangeMotifs(motifs, octave, degreeCount) {
     return {
       motif,
       octave: index > 0 && Math.random() < 0.28 ? octave + shift : octave,
-      fillStep: Math.random() < 0.65 ? motif.length - 1 - Math.floor(Math.random() * 2) : -1,
+      fillStep: Math.random() < 0.55 ? motif.length - 1 - Math.floor(Math.random() * 2) : -1,
       fillDegree: Math.floor(Math.random() * degreeCount)
     };
   });

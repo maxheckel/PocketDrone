@@ -2,6 +2,7 @@
 #include <I2S.h>
 #include <pico/rand.h>
 #include <math.h>
+#include <algorithm>
 
 I2S audio(OUTPUT);
 constexpr int rate = 32000;
@@ -35,9 +36,7 @@ constexpr TimeSignature timeSignatures[] = {
   {7, 8, (1 << 0) | (1 << 2) | (1 << 4), 2, -1, 4}
 };
 const TimeSignature *meter;
-uint8_t stepsPerBar, drumStep;
-constexpr int maxBarSteps = 10;
-bool kickPattern[maxBarSteps], snarePattern[maxBarSteps], hatPattern[maxBarSteps];
+uint8_t stepsPerBar;
 int tonic, bpm;
 int kickNote, snareNoteA, snareNoteB, hatNoteA, hatNoteB, hatNoteC;
 struct Scale {
@@ -65,109 +64,232 @@ constexpr Scale scales[] = {
   {7, {0, 1, 4, 5, 7, 8, 11}}   // Double harmonic
 };
 const Scale *scale;
-struct Motif {
-  uint8_t degrees[4];
-  uint8_t spacings[4];
+constexpr int maxMotifs = 5;
+constexpr int maxMotifBars = 4;
+constexpr int maxMotifSteps = 10 * maxMotifBars;
+constexpr int maxLeadNotes = 4 + 2 * maxMotifBars;
+constexpr int maxSections = 2 * maxMotifs + 1;
+
+struct PhraseNote {
+  uint8_t degree;
+  uint8_t spacing;  // Zero means a rest.
 };
+
+struct DrumBar {
+  uint16_t kicks, snares, hats;
+  void randomize();
+};
+
+struct Motif {
+  uint8_t length;
+  PhraseNote lead[maxMotifSteps], bass[maxMotifSteps];
+  DrumBar drums[maxMotifBars];
+  void randomize(int start);
+};
+
+struct Section {
+  uint8_t motif, octave, fillDegree;
+  int8_t fillStep;
+};
+
+Motif motifs[maxMotifs];
+Section sections[maxSections];
+uint8_t motifCount, leadOctave, sectionCount, sectionIndex, sectionStep;
+
 float hz(int midi) { return 440 * exp2f((midi - 69) / 12.0f); }
 
 struct MelodyVoice {
   Osc osc;
-  Motif motifs[4];
-  int rootNote, firstOctave, highestOctave;
-  int motifCount, nextMotif, motifIndex, motifOctave, phraseOctave;
-  int stepsUntilMotifNote, stepsUntilBlip;
+  int rootNote;
+  uint16_t peak;
   uint32_t duration, remaining;
 
-  void randomize(int root, int lowOctave, int highOctave, uint8_t shape, int minimumMotifs);
-  void playStep(bool accented);
-  void playNote(int degree, int octave, int spacing);
+  void reset(int root, uint8_t shape);
+  void playNote(int degree, int octave, uint32_t samples, uint16_t notePeak = 256);
   int sample(uint32_t attackLength);
 };
 MelodyVoice lead, bass;
 
-void randomizeDrumBar() {
+void DrumBar::randomize() {
+  kicks = snares = hats = 0;
   for (int step = 0; step < stepsPerBar; ++step) {
-    const bool pulse = (meter->pulses >> step) & 1;
-    kickPattern[step] = step == 0 || step == meter->secondaryKick || random(100) < (pulse ? 42 : 16);
-    snarePattern[step] = step == meter->firstSnare ||
-      (step == meter->secondSnare ? random(100) < 82 : !pulse && random(100) < 12);
-    hatPattern[step] = random(100) < (pulse ? 78 : 48);
+    const uint16_t bit = 1u << step;
+    const bool pulse = meter->pulses & bit;
+    if (step == 0 || step == meter->secondaryKick || random(100) < (pulse ? 42 : 16)) kicks |= bit;
+    if (step == meter->firstSnare ||
+        (step == meter->secondSnare ? random(100) < 82 : !pulse && random(100) < 12)) snares |= bit;
+    if (random(100) < (pulse ? 78 : 48)) hats |= bit;
   }
 }
 
-void MelodyVoice::playNote(int degree, int octave, int spacing) {
-  osc.tune(hz(rootNote + 12 * octave + scale->notes[degree]));
-  duration = min(uint32_t(rate * 7 / 10), (beat / 2) * spacing * 7 / 8);
-  remaining = duration;
-}
-
-void MelodyVoice::randomize(int root, int lowOctave, int highOctave, uint8_t shape, int minimumMotifs) {
-  rootNote = root;
-  firstOctave = lowOctave;
-  highestOctave = highOctave;
-  osc.shape = shape;
-  remaining = 0;
-  motifCount = random(minimumMotifs, 5);
-  uint8_t starts[] = {0, 1, 2, 3, 4, 5, 6};
-  const int degrees = scale->size;
-  int supportDegree = 0;
-  while (scale->notes[supportDegree] != scale->support) ++supportDegree;
-  for (int i = 0; i < motifCount; ++i) {
-    // Give each phrase a different first note and generate the rest in scale degrees.
-    int pick = random(degrees - i);
-    int start = starts[pick];
-    starts[pick] = starts[degrees - 1 - i];
-    int second = (start + random(1, degrees)) % degrees;
-    int third = (second + (random(2) ? 1 : degrees - 1)) % degrees;
-    int landing = random(2) ? start : (start == 0 ? supportDegree : 0);
-    motifs[i] = {{uint8_t(start), uint8_t(second), uint8_t(third), uint8_t(landing)},
-                 {uint8_t(random(1, 4)), uint8_t(random(1, 4)), uint8_t(random(1, 4)), 2}};
+void Motif::randomize(int start) {
+  *this = {};
+  const int bars = (bpm >= 152 ? 3 : 2) + (random(100) < 42);
+  length = bars * stepsPerBar;
+  const int restStart = length / 2 - 1 + random(2);
+  const int restLength = length >= 21 ? 3 : 2;
+  const int lastNote = length - 4;
+  const int target = 3 + 2 * bars + random(2);
+  const int count = min(target, lastNote + 1 - restLength);
+  struct Slot {
+    uint16_t weight;
+    uint8_t step;
+  };
+  Slot slots[maxMotifSteps];
+  int slotCount = 0;
+  for (int step = 1; step < lastNote; ++step) {
+    if (step >= restStart && step < restStart + restLength) continue;
+    const bool pulse = (meter->pulses >> (step % stepsPerBar)) & 1;
+    slots[slotCount++] = {uint16_t(random(pulse ? 14500 : 10000)), uint8_t(step)};
   }
-  motifOctave = random(firstOctave, highestOctave + 1);
-  phraseOctave = motifOctave;
-  nextMotif = motifIndex = 0;
-  stepsUntilMotifNote = random(2, 6);
-  stepsUntilBlip = 2;
-}
+  std::sort(slots, slots + slotCount, [](const Slot &a, const Slot &b) { return a.weight > b.weight; });
+  uint8_t positions[maxLeadNotes] = {0};
+  for (int i = 1; i < count - 1; ++i) positions[i] = slots[i - 1].step;
+  std::sort(positions + 1, positions + count - 1);
+  positions[count - 1] = lastNote;
 
-void MelodyVoice::playStep(bool accented) {
-  if (stepsUntilMotifNote > 0) --stepsUntilMotifNote;
-  if (!motifCount || (motifIndex == 0 && stepsUntilMotifNote > 2)) {
-    if (stepsUntilBlip > 0) --stepsUntilBlip;
-    if (accented && stepsUntilBlip == 0) {
-      playNote(random(scale->size), random(firstOctave, highestOctave + 1), 2);
-      int delayHalfSeconds = motifCount ? random(3, 7) : 2 * random(2, 5);
-      stepsUntilBlip = 1 + delayHalfSeconds * bpm / 60;
+  // Echo the opening notes after the rest, then end on a chord tone.
+  uint8_t degrees[maxLeadNotes] = {uint8_t(start)};
+  int answer = 1;
+  while (positions[answer] < restStart + restLength) ++answer;
+  const int direction = random(2) ? 1 : -1;
+  for (int i = 1; i < count - 1; ++i) {
+    if (i == answer || (i == answer + 1 && random(100) < 70)) {
+      degrees[i] = degrees[i - answer];
+    } else {
+      const int jump = 1 + (random(100) < 30) + (random(100) < 14);
+      const int next = degrees[i - 1] + jump * (random(100) < 63 ? direction : -direction);
+      degrees[i] = constrain(next, 0, scale->size - 1);
     }
   }
-  if (!motifCount || stepsUntilMotifNote > 0 || (motifIndex == 0 && !accented)) {
-    return;
+  int landing = 0;
+  if (start != 0 && random(100) >= 60) {
+    while (scale->notes[landing] != scale->support) ++landing;
   }
-  // Start on a kick or snare, then follow the phrase rhythm across the drum pattern.
-  const Motif &motif = motifs[nextMotif];
-  int spacing = motif.spacings[motifIndex];
-  playNote(motif.degrees[motifIndex], phraseOctave, spacing);
-  if (++motifIndex < 4) {
-    stepsUntilMotifNote = spacing;
-    return;
+  degrees[count - 1] = landing;
+  for (int i = 0; i < count; ++i) {
+    const int step = positions[i];
+    const int end = i + 1 < count ? positions[i + 1] : lastNote + 2;
+    lead[step] = {degrees[i], uint8_t((step < restStart ? min(end, restStart) : end) - step)};
   }
-  motifIndex = 0;
-  nextMotif = (nextMotif + 1) % motifCount;
-  stepsUntilMotifNote = 4 + random(5, 12) * bpm / 30;
-  stepsUntilBlip = random(2, 5);
-  phraseOctave = motifOctave;
-  if (firstOctave < highestOctave && random(4) == 0) {
-    phraseOctave += motifOctave == highestOctave ? -1 : 1;
+
+  uint8_t pulses[9];
+  int pulseCount = 0;
+  for (int step = 1; step < stepsPerBar; ++step) {
+    if ((meter->pulses >> step) & 1) pulses[pulseCount++] = step;
   }
+  uint8_t bassPositions[maxMotifBars * 3];
+  int bassCount = 0;
+  for (int bar = 0; bar < bars; ++bar) {
+    const int downbeat = bar * stepsPerBar;
+    const int pulse = pulses[random(pulseCount)];
+    bassPositions[bassCount++] = downbeat;
+    if (pulse > 2 && random(100) < 30) bassPositions[bassCount++] = downbeat + pulse - 1;
+    bassPositions[bassCount++] = downbeat + pulse;
+    drums[bar].randomize();
+  }
+  int melodyIndex = 0;
+  for (int i = 0; i < bassCount; ++i) {
+    const int step = bassPositions[i];
+    while (melodyIndex + 1 < count && positions[melodyIndex + 1] <= step) ++melodyIndex;
+    const int end = i + 1 < bassCount ? bassPositions[i + 1] : length;
+    bass[step] = {degrees[melodyIndex], uint8_t(end - step)};
+  }
+}
+
+void arrangeSong() {
+  uint8_t order[maxSections] = {0};
+  uint8_t remaining[] = {1, 2, 3, 4};
+  sectionCount = 1;
+  int left = motifCount - 1;
+  while (left > 0) {
+    const int pick = random(left);
+    const int motif = remaining[pick];
+    remaining[pick] = remaining[--left];
+    order[sectionCount++] = motif;
+    if (random(100) < 35) order[sectionCount++] = motif;
+  }
+  const int reprise = random(2, sectionCount);
+  for (int i = sectionCount; i > reprise; --i) order[i] = order[i - 1];
+  order[reprise] = 0;
+  ++sectionCount;
+  order[sectionCount++] = 0;
+
+  for (int i = 0; i < sectionCount; ++i) {
+    const int motif = order[i];
+    int octave = leadOctave;
+    if (i > 0 && random(100) < 28) {
+      octave += leadOctave == 1 ? 1 : leadOctave == 3 ? -1 : random(2) ? 1 : -1;
+    }
+    const int fill = random(100) < 55 ? motifs[motif].length - 1 - random(2) : -1;
+    sections[i] = {uint8_t(motif), uint8_t(octave), uint8_t(random(scale->size)), int8_t(fill)};
+  }
+}
+
+void randomizeSong() {
+  motifCount = random(3, 6);
+  uint8_t starts[] = {1, 2, 3, 4, 5, 6};
+  int startsLeft = scale->size - 1;
+  motifs[0].randomize(0);
+  for (int i = 1; i < motifCount; ++i) {
+    const int pick = random(startsLeft);
+    motifs[i].randomize(starts[pick]);
+    starts[pick] = starts[--startsLeft];
+  }
+  leadOctave = random(1, 4);
+  sectionStep = sectionIndex = 0;
+  arrangeSong();
+}
+
+void MelodyVoice::reset(int root, uint8_t shape) {
+  rootNote = root;
+  osc.shape = shape;
+  remaining = 0;
+}
+
+void MelodyVoice::playNote(int degree, int octave, uint32_t samples, uint16_t notePeak) {
+  osc.tune(hz(rootNote + 12 * octave + scale->notes[degree]));
+  peak = notePeak;
+  duration = remaining = samples;
 }
 
 int MelodyVoice::sample(uint32_t attackLength) {
   if (!remaining) return 0;
-  int attack = int(min(attackLength, duration - remaining) * 256 / attackLength);
+  int attack = int(min(attackLength, duration - remaining) * peak / attackLength);
   int decay = int(remaining * 256 / duration);
   --remaining;
   return osc.sample() * attack / 256 * decay / 256 * decay / 256;
+}
+
+void playSongStep() {
+  const Section &section = sections[sectionIndex];
+  const Motif &motif = motifs[section.motif];
+  const DrumBar &bar = motif.drums[sectionStep / stepsPerBar];
+  const uint16_t bit = 1u << (sectionStep % stepsPerBar);
+  const uint32_t stepLength = beat / 2;
+  if (bar.kicks & bit) kickEnvelope = kickLength;
+  if (bar.snares & bit) snareEnvelope = snareLength;
+  if (bar.hats & bit) hatEnvelope = rate * 35 / 1000;
+
+  const PhraseNote &leadNote = motif.lead[sectionStep];
+  if (leadNote.spacing) {
+    lead.playNote(leadNote.degree, section.octave,
+                  min(uint32_t(rate * 7 / 10), stepLength * leadNote.spacing * 7 / 8));
+  } else if (sectionStep == section.fillStep && ((bar.kicks | bar.snares) & bit)) {
+    lead.playNote(section.fillDegree, section.octave, stepLength * 3 / 4, 174);
+  }
+  const PhraseNote &bassNote = motif.bass[sectionStep];
+  if (bassNote.spacing) {
+    bass.playNote(bassNote.degree, 0, min(uint32_t(rate * 105 / 100), stepLength * bassNote.spacing * 7 / 8));
+  }
+
+  if (++sectionStep == motif.length) {
+    sectionStep = 0;
+    if (++sectionIndex == sectionCount) {
+      sectionIndex = 0;
+      arrangeSong();
+    }
+  }
 }
 
 void newScene() {
@@ -209,11 +331,10 @@ void newScene() {
   kickDrum.tune(kickNote);
   snareA.tune(snareNoteA); snareB.tune(snareNoteB);
   hatA.tune(hatNoteA); hatB.tune(hatNoteB); hatC.tune(hatNoteC);
-  lead.randomize(tonic, 1, 3, random(4), 1);
-  bass.randomize(30 + (tonic - 30) % 12, 0, 0, random(2), 0);
-  drumStep = 0;
+  lead.reset(tonic, random(4));
+  bass.reset(30 + (tonic - 30) % 12, random(2));
+  randomizeSong();
   beatRemaining = 0;
-  randomizeDrumBar();
 }
 
 bool pressed() {
@@ -262,18 +383,8 @@ void loop() {
       else if (!changing && gain < 2048) ++gain;
     }
     if (!beatRemaining) {
-      int step = drumStep;
-      if (kickPattern[step]) kickEnvelope = kickLength;
-      if (snarePattern[step]) snareEnvelope = snareLength;
-      if (hatPattern[step]) hatEnvelope = rate * 35 / 1000;
-      const bool accented = kickPattern[step] || snarePattern[step];
-      lead.playStep(accented);
-      bass.playStep(accented);
+      playSongStep();
       beatRemaining = beat / 2;
-      if (++drumStep == stepsPerBar) {
-        drumStep = 0;
-        randomizeDrumBar();
-      }
     }
     constexpr int droneLevels[] = {18, 12, 8};
     int drone = 0;
