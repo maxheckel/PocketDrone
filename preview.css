@@ -106,15 +106,17 @@ canvas {
   justify-self: center;
   max-width: calc(100% - 2 * var(--gutter));
   margin: 0 0 clamp(2.4rem, 7svh, 5.5rem);
+  padding: .18em .22em 0;
+  overflow: hidden;
   color: var(--cyan);
   font: 900 clamp(1.7rem, 4vw, 3.25rem)/.9 "Barlow Condensed", "Arial Black", sans-serif;
   letter-spacing: .08em;
   text-align: center;
   text-transform: uppercase;
   overflow-wrap: anywhere;
-  text-shadow: 2px 2px var(--ink), 0 2px 8px var(--ink);
   pointer-events: none;
 }
+.word > span { display: block; }
 
 .controls {
   --console-edge: color-mix(in srgb, var(--ui-accent) 36%, var(--panel));

@@ -15,7 +15,7 @@
       </div>
       <canvas id="visualizer" aria-label="Audio-reactive pixel-art landscape" role="img"></canvas>
     </section>
-    <p id="spoken-word" class="word" aria-label="Spoken word" aria-live="polite"></p>
+    <p class="word" aria-label="Spoken word" aria-live="polite"><span id="spoken-word"></span></p>
     <div class="controls" role="group" aria-label="Playback controls">
       <div class="transport">
         <button id="play" class="play" type="button">
@@ -196,6 +196,29 @@ const consonantFormants = {
   m: [250, 1000], n: [280, 1600], ng: [250, 2000]
 };
 const stopFrequencies = { b: 800, d: 2300, g: 1500, k: 1700, p: 950, t: 2900 };
+function randomMelody() {
+  const count = Math.floor(Math.random() * 5);
+  const starts = [0, 1, 2, 3, 4];
+  const motifs = Array.from({ length: count }, () => {
+    const [start] = starts.splice(Math.floor(Math.random() * starts.length), 1);
+    const second = (start + 1 + Math.floor(Math.random() * 4)) % 5;
+    const third = (second + (Math.random() < 0.5 ? 1 : 4)) % 5;
+    const landing = Math.random() < 0.5 ? start : (start === 0 ? 2 : 0);
+    const spacings = Array.from({ length: 3 }, () => 1 + Math.floor(Math.random() * 3));
+    spacings.push(2);
+    return { degrees: [start, second, third, landing], spacings };
+  });
+  const octave = 1 + Math.floor(Math.random() * 3);
+  return {
+    motifs,
+    octave,
+    phraseOctave: octave,
+    nextMotif: 0,
+    index: 0,
+    stepsUntilNote: 2 + Math.floor(Math.random() * 4),
+    stepsUntilBlip: 2
+  };
+}
 
 function randomScene() {
   const bpm = 48 + Math.floor(Math.random() * (240 - 48 + 1));
@@ -209,6 +232,7 @@ function randomScene() {
     colorSwellSeconds: 18 + Math.floor(Math.random() * 25),
     droneShapes: Array.from({ length: 3 }, () => waveformNames[Math.floor(Math.random() * waveformNames.length)]),
     leadShape: waveformNames[Math.floor(Math.random() * waveformNames.length)],
+    melody: randomMelody(),
     drumSet: {
       kickHz: 55 + Math.random() * 45,
       snareHz: [130 + Math.random() * 90, 230 + Math.random() * 130],
@@ -235,12 +259,6 @@ function speakWord(when, beatLength) {
   voicePresence.Q.value = 1;
   voicePresence.gain.value = 2.5;
   voicePresence.connect(wordGain);
-  const speakingScene = scene;
-  setTimeout(() => {
-    if (playing && scene === speakingScene) {
-      monitor.setWord(entry.word);
-    }
-  }, (when - audio.currentTime) * 1000);
   // Eight subdivisions per quarter note give short consonants their own slot.
   const stepsPerBeat = 8;
   const stepLength = beatLength / stepsPerBeat;
@@ -333,12 +351,14 @@ function speakWord(when, beatLength) {
     source.start(onsetAt);
     source.stop(endAt);
   }
+  monitor.setWord(entry.word, when, when + elapsedSteps * stepLength);
   return Math.ceil(elapsedSteps / stepsPerBeat) + 1;
 }
 
 function stopWord() {
   wordGain?.disconnect();
   wordGain = null;
+  monitor.setWord('');
 }
 
 function randomDrumBar() {
@@ -388,11 +408,45 @@ function pluck(midi, when, duration) {
   osc.type = scene.leadShape;
   osc.frequency.value = frequency(midi);
   env.gain.setValueAtTime(0, when);
-  env.gain.linearRampToValueAtTime(0.055, when + 0.025);
-  env.gain.exponentialRampToValueAtTime(0.001, when + Math.max(0.12, duration * 0.8));
+  env.gain.linearRampToValueAtTime(0.055, when + Math.min(0.025, duration * 0.2));
+  env.gain.exponentialRampToValueAtTime(0.001, when + duration * 0.88);
+  env.gain.linearRampToValueAtTime(0, when + duration);
   osc.connect(env).connect(mixOutput);
   osc.start(when);
   osc.stop(when + duration);
+}
+
+function playLeadNote(degree, octave, spacing, when, stepLength) {
+  const note = scene.tonic + 12 * octave + scaleOptions[scene.mode][degree];
+  pluck(note, when, Math.min(0.7, stepLength * spacing * 7 / 8));
+}
+
+function playMelodyStep(when, stepLength, accented) {
+  const melody = scene.melody;
+  const count = melody.motifs.length;
+  if (melody.stepsUntilNote > 0) --melody.stepsUntilNote;
+  if (!count || (melody.index === 0 && melody.stepsUntilNote > 2)) {
+    if (melody.stepsUntilBlip > 0) --melody.stepsUntilBlip;
+    if (accented && melody.stepsUntilBlip === 0) {
+      playLeadNote(Math.floor(Math.random() * 5), 1 + Math.floor(Math.random() * 3), 2, when, stepLength);
+      const delayHalfSeconds = count ? 3 + Math.floor(Math.random() * 4) : 2 * (2 + Math.floor(Math.random() * 3));
+      melody.stepsUntilBlip = 1 + Math.floor(delayHalfSeconds * scene.bpm / 60);
+    }
+  }
+  if (!count || melody.stepsUntilNote > 0 || (melody.index === 0 && !accented)) return;
+  const motif = melody.motifs[melody.nextMotif];
+  const spacing = motif.spacings[melody.index];
+  playLeadNote(motif.degrees[melody.index], melody.phraseOctave, spacing, when, stepLength);
+  if (++melody.index < motif.degrees.length) {
+    melody.stepsUntilNote = spacing;
+    return;
+  }
+  melody.index = 0;
+  melody.nextMotif = (melody.nextMotif + 1) % count;
+  melody.stepsUntilNote = 4 + Math.floor((5 + Math.floor(Math.random() * 7)) * scene.bpm / 30);
+  melody.stepsUntilBlip = 2 + Math.floor(Math.random() * 3);
+  melody.phraseOctave = melody.octave;
+  if (Math.random() < 0.25) melody.phraseOctave += melody.octave === 3 ? -1 : 1;
 }
 
 function tonalDrum(when, duration, level, frequencies, type, cutoff) {
@@ -436,12 +490,7 @@ function playBeat(when, index, beatLength) {
   if (hasSnare) {
     tonalDrum(when, Math.min(0.16, stepLength), 0.09, scene.drumSet.snareHz, 'triangle', 900);
   }
-  if ((hasKick || hasSnare) && Math.random() < 0.58) {
-    const duration = beatLength * (2 + Math.floor(Math.random() * 5));
-    const scale = scaleOptions[scene.mode];
-    const note = scene.tonic + 12 * (1 + Math.floor(Math.random() * 3)) + scale[Math.floor(Math.random() * scale.length)];
-    pluck(note, when, duration);
-  }
+  playMelodyStep(when, stepLength, hasKick || hasSnare);
   if (scene.drumPattern.hats[position]) {
     tonalDrum(when, 0.035, position % 2 === 0 ? 0.02 : 0.013,
       scene.drumSet.hatHz, 'square', 5000);
@@ -470,7 +519,6 @@ function updateSceneDisplay() {
   document.querySelector('#scene-tempo').textContent = scene.bpm;
   document.querySelector('#scene-key').textContent = names[scene.tonic % 12];
   document.querySelector('#scene-mode').textContent = scene.mode ? 'MIN' : 'MAJ';
-  monitor.setWord('');
   monitor.setScene(scene);
 }
 

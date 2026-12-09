@@ -1,11 +1,21 @@
-function captureWordReflection(caption, canvas, color) {
+function captureWordReflection(caption, canvas, color, position, horizon) {
+  caption.style.transform = '';
   const label = caption.getBoundingClientRect();
   const display = canvas.getBoundingClientRect();
   if (!label.width || !display.width || !display.height) return null;
   const style = getComputedStyle(caption);
   const scaleX = canvas.width / display.width;
   const scaleY = canvas.height / display.height;
-  const fontSize = parseFloat(style.fontSize) * scaleY;
+  const fontHeight = parseFloat(style.fontSize);
+  const fontSize = fontHeight * scaleY;
+  const horizontalRoom = Math.max(0, (display.width - label.width) / 2 - 16);
+  const offsetX = (position.x * 2 - 1) * horizontalRoom;
+  const lowestSurface = label.bottom + Math.max(0, parseFloat(style.marginBottom) - fontHeight * 0.9);
+  const shoreline = display.top + horizon / scaleY;
+  const surfaceRoom = Math.max(0, lowestSurface - shoreline);
+  const highestSurface = shoreline + Math.min(label.height * 0.45, surfaceRoom * 0.25);
+  const offsetY = lowestSurface - label.bottom - Math.max(0, lowestSurface - highestSurface) * (1 - position.y);
+  caption.style.transform = `translate(${offsetX}px, ${offsetY}px)`;
   const text = caption.textContent.toUpperCase();
   const sprite = cityLayer(Math.ceil(label.width * scaleX), Math.max(1, Math.ceil(fontSize)));
   const ctx = sprite.getContext('2d');
@@ -21,17 +31,18 @@ function captureWordReflection(caption, canvas, color) {
   }
   return {
     sprite,
-    x: Math.round((label.left - display.left) * scaleX),
-    y: Math.round((label.bottom - display.top) * scaleY)
+    x: Math.round((label.left + offsetX - display.left) * scaleX),
+    y: Math.round((label.bottom + offsetY - display.top) * scaleY)
   };
 }
 
-function drawWordReflection(ctx, { sprite, x, y }, horizon, time, bass, chop) {
-  const height = Math.max(1, Math.ceil(sprite.height * 0.8));
+function drawWordReflection(ctx, { sprite, x, y, elevation }, horizon, time, bass, chop) {
+  const visibleRows = Math.round(sprite.height * elevation);
+  const height = Math.ceil(visibleRows * 0.8);
   for (let row = 0; row < height; row++) {
     if (y + row < horizon) continue;
-    const depth = row / height;
-    const sourceY = sprite.height - 1 - Math.floor(depth * sprite.height);
+    const depth = row / (sprite.height * 0.8);
+    const sourceY = visibleRows - 1 - Math.floor(row / 0.8);
     const ripple = Math.round(Math.sin(time * 2.4 + row * 0.71) * (1 + bass * 3 + depth * 1.5) * chop);
     ctx.globalAlpha = (0.62 + bass * 0.22) * (1 - depth * 0.92) * (row % 4 === 3 ? 0.32 : 1);
     ctx.drawImage(sprite, 0, sourceY, sprite.width, 1, x + ripple, y + row, sprite.width, 1);
@@ -39,11 +50,18 @@ function drawWordReflection(ctx, { sprite, x, y }, horizon, time, bass, chop) {
   ctx.globalAlpha = 1;
 }
 
+function wordElevation(now, { startsAt, sinkStartsAt, riseTime, sinkTime }) {
+  const progress = Math.min(1, (now - startsAt) / riseTime, 1 - (now - sinkStartsAt) / sinkTime);
+  if (progress <= 0) return 0;
+  return progress * progress * (3 - 2 * progress);
+}
+
 function createSignalMonitor(audio, analyser) {
   const canvas = document.querySelector('#visualizer');
   const display = canvas.closest('.display');
   const ctx = canvas.getContext('2d');
-  const caption = document.querySelector('#spoken-word');
+  const captionText = document.querySelector('#spoken-word');
+  const caption = captionText.parentElement;
   const level = document.querySelector('#level-value');
   const meter = document.querySelector('#level-meter');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -62,6 +80,7 @@ function createSignalMonitor(audio, analyser) {
   let db = -60;
   let sceneWipe;
   let sceneStartedAt = 0;
+  let spokenWord;
   let wordReflection;
 
   function bandPower(lowHz, highHz) {
@@ -93,6 +112,26 @@ function createSignalMonitor(audio, analyser) {
     }
   }
 
+  function updateWord(now) {
+    if (!spokenWord || now < spokenWord.startsAt) return null;
+    const { text, sinkStartsAt, sinkTime } = spokenWord;
+    const still = reducedMotion.matches;
+    if (now >= sinkStartsAt + (still ? 0 : sinkTime)) {
+      spokenWord = undefined;
+      captionText.textContent = '';
+      wordReflection = undefined;
+      return null;
+    }
+    const elevation = still ? 1 : wordElevation(now, spokenWord);
+    if (captionText.textContent !== text) captionText.textContent = text;
+    captionText.style.transform = `translateY(${(1 - elevation) * 100}%)`;
+    if (wordReflection === undefined) {
+      const horizon = city.waterline(canvas.width, canvas.height);
+      wordReflection = captureWordReflection(caption, canvas, palette.voice, spokenWord.position, horizon);
+    }
+    return wordReflection && { ...wordReflection, elevation };
+  }
+
   function draw() {
     if (!ctx) return;
     const pixelScale = Math.max(2, canvas.clientWidth / 420);
@@ -103,9 +142,8 @@ function createSignalMonitor(audio, analyser) {
       canvas.height = height;
       wordReflection = undefined;
     }
-    if (caption.textContent && wordReflection === undefined) {
-      wordReflection = captureWordReflection(caption, canvas, palette.voice);
-    }
+    const now = audio.currentTime;
+    const reflection = updateWord(now);
 
     if (running) {
       analyser.getFloatTimeDomainData(samples);
@@ -117,8 +155,8 @@ function createSignalMonitor(audio, analyser) {
     energy.bass += ((running ? bandPower(35, 145) : 0) - energy.bass) * 0.35;
     energy.middle += ((running ? bandPower(160, 1400) : 0) - energy.middle) * 0.3;
     energy.treble += ((running ? bandPower(2100, 10500) : 0) - energy.treble) * 0.4;
-    const sceneTime = running && !reducedMotion.matches ? audio.currentTime - sceneStartedAt : 0;
-    city.draw(ctx, width, height, sceneTime, energy, camera, wordReflection);
+    const sceneTime = running && !reducedMotion.matches ? now - sceneStartedAt : 0;
+    city.draw(ctx, width, height, sceneTime, energy, camera, reflection);
     drawSceneWipe(width, height);
   }
 
@@ -170,13 +208,22 @@ function createSignalMonitor(audio, analyser) {
   canvas.setAttribute('aria-label', city.description);
 
   return {
-    setWord(text) {
-      caption.textContent = text;
+    setWord(text, startsAt, endsAt) {
+      captionText.textContent = '';
+      spokenWord = undefined;
       wordReflection = undefined;
       if (!text) return;
-      draw();
+      const duration = endsAt - startsAt;
+      const timing = {
+        text, startsAt,
+        sinkStartsAt: endsAt + 3,
+        riseTime: Math.min(1.4, duration * 0.72),
+        sinkTime: 3,
+        position: { x: Math.random(), y: Math.random() }
+      };
+      spokenWord = timing;
       document.fonts.ready.then(() => {
-        if (caption.textContent !== text) return;
+        if (spokenWord !== timing) return;
         wordReflection = undefined;
         draw();
       });

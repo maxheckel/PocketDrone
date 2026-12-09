@@ -32,6 +32,57 @@ class Oscillator:
         return self.table[self.phase >> 22]
 
 
+class Melody:
+    def __init__(self, rng, bpm, tonic, scale):
+        self.rng = rng
+        self.bpm = bpm
+        self.tonic = tonic
+        self.scale = scale
+        self.motifs = []
+        for start in rng.sample(range(5), rng.randrange(5)):
+            second = (start + rng.randrange(1, 5)) % 5
+            third = (second + rng.choice((1, 4))) % 5
+            landing = start if rng.randrange(2) else (2 if start == 0 else 0)
+            spacings = (rng.randrange(1, 4), rng.randrange(1, 4), rng.randrange(1, 4), 2)
+            self.motifs.append(((start, second, third, landing), spacings))
+        self.octave = rng.randrange(1, 4)
+        self.phrase_octave = self.octave
+        self.next_motif = 0
+        self.index = 0
+        self.steps_until_note = rng.randrange(2, 6)
+        self.steps_until_blip = 2
+
+    def step(self, accented):
+        if self.steps_until_note > 0:
+            self.steps_until_note -= 1
+        if not self.motifs or (self.index == 0 and self.steps_until_note > 2):
+            if self.steps_until_blip > 0:
+                self.steps_until_blip -= 1
+            if accented and self.steps_until_blip == 0:
+                note = self.tonic + 12 * self.rng.randrange(1, 4) + self.rng.choice(self.scale)
+                delay_half_seconds = self.rng.randrange(3, 7) if self.motifs else 2 * self.rng.randrange(2, 5)
+                self.steps_until_blip = 1 + delay_half_seconds * self.bpm // 60
+                return note, 2
+        if not self.motifs or self.steps_until_note > 0 or (self.index == 0 and not accented):
+            return None
+
+        degrees, spacings = self.motifs[self.next_motif]
+        note = self.tonic + 12 * self.phrase_octave + self.scale[degrees[self.index]]
+        spacing = spacings[self.index]
+        self.index += 1
+        if self.index < len(degrees):
+            self.steps_until_note = spacing
+        else:
+            self.index = 0
+            self.next_motif = (self.next_motif + 1) % len(self.motifs)
+            self.steps_until_note = 4 + self.rng.randrange(5, 12) * self.bpm // 30
+            self.steps_until_blip = self.rng.randrange(2, 5)
+            self.phrase_octave = self.octave
+            if self.rng.random() < 0.25:
+                self.phrase_octave += -1 if self.octave == 3 else 1
+        return note, spacing
+
+
 def midi_hz(note):
     return 440 * 2 ** ((note - 69) / 12)
 
@@ -74,7 +125,7 @@ def render(path, seconds, seed):
     root.table = tables[rng.randrange(4)]
     fifth.table = tables[rng.randrange(4)]
     color.table = tables[rng.randrange(4)]
-    lead_shape = rng.randrange(4)
+    lead.table = tables[rng.randrange(4)]
     kick.tune(rng.randrange(48, 97))
     snare_a.tune(rng.randrange(120, 221))
     snare_b.tune(rng.randrange(230, 361))
@@ -99,6 +150,7 @@ def render(path, seconds, seed):
     snare_length = min(RATE * 16 // 100, beat // 2)
     hat_length = RATE * 35 // 1000
     kick_pattern, snare_pattern, hat_pattern = random_drum_bar(rng)
+    melody_pattern = Melody(rng, bpm, tonic, SCALES[mode])
     sample_count = seconds * RATE
     with wave.open(path, "wb") as output:
         output.setnchannels(1)
@@ -117,11 +169,11 @@ def render(path, seconds, seed):
                     snare_remaining = snare_length
                 if hat_pattern[step]:
                     hat_remaining = hat_length
-                if (kick_pattern[step] or snare_pattern[step]) and rng.randrange(100) < 58:
-                    duration = beat * rng.randrange(4, 13) // 2
-                    note = tonic + 12 * rng.randrange(1, 4) + rng.choice(SCALES[mode])
+                lead_note = melody_pattern.step(kick_pattern[step] or snare_pattern[step])
+                if lead_note is not None:
+                    note, spacing = lead_note
+                    duration = min(RATE * 7 // 10, (beat // 2) * spacing * 7 // 8)
                     lead.tune(midi_hz(note))
-                    lead.table = tables[lead_shape]
                     remaining = duration
                 beat_remaining = beat // 2
                 drum_step += 1
@@ -166,7 +218,7 @@ def render(path, seconds, seed):
             output.writeframesraw(chunk)
 
     print(f"Saved {path}: {NOTE_NAMES[tonic % 12]} {'minor' if mode else 'major'} pentatonic, "
-          f"{bpm} BPM, {swell_seconds}s drone swell, {seconds}s audio")
+          f"{bpm} BPM, {swell_seconds}s drone swell, {len(melody_pattern.motifs)} motifs, {seconds}s audio")
 
 
 def main():

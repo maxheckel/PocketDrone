@@ -17,11 +17,17 @@ Osc root, fifth, color, lead, swell, colorSwell, kickDrum, snareA, snareB, hatA,
 uint32_t beat, remaining, duration, beatRemaining = 0, drumBeat = 0;
 uint32_t kickEnvelope = 0, snareEnvelope = 0, hatEnvelope = 0;
 uint32_t kickLength, snareLength;
-bool melodyActive = false;
 bool kickPattern[8], snarePattern[8], hatPattern[8];
-int tonic, mode, leadShape;
+int tonic, mode, bpm;
 int kickNote, snareNoteA, snareNoteB, hatNoteA, hatNoteB, hatNoteC;
 const int scales[2][5] = {{0,2,4,7,9},{0,3,5,7,10}};
+struct Motif {
+  uint8_t degrees[4];
+  uint8_t spacings[4];
+};
+Motif motifs[4];
+int motifCount, nextMotif, motifIndex, motifOctave, phraseOctave;
+int stepsUntilMotifNote, stepsUntilBlip;
 float hz(int midi) { return 440 * exp2f((midi - 69) / 12.0f); }
 
 void randomizeDrumBar() {
@@ -35,10 +41,66 @@ void randomizeDrumBar() {
   snarePattern[6] = random(100) < 82;
 }
 
+void playLeadNote(int degree, int octave, int spacing) {
+  lead.tune(hz(tonic + 12 * octave + scales[mode][degree]));
+  duration = min(uint32_t(rate * 7 / 10), (beat / 2) * spacing * 7 / 8);
+  remaining = duration;
+}
+
+void randomizeMelody() {
+  motifCount = random(5);
+  uint8_t starts[] = {0, 1, 2, 3, 4};
+  for (int i = 0; i < motifCount; ++i) {
+    // Give each phrase a different first note and generate the rest in scale degrees.
+    int pick = random(5 - i);
+    int start = starts[pick];
+    starts[pick] = starts[4 - i];
+    int second = (start + random(1, 5)) % 5;
+    int third = (second + (random(2) ? 1 : 4)) % 5;
+    int landing = random(2) ? start : (start == 0 ? 2 : 0);
+    motifs[i] = {{uint8_t(start), uint8_t(second), uint8_t(third), uint8_t(landing)},
+                 {uint8_t(random(1, 4)), uint8_t(random(1, 4)), uint8_t(random(1, 4)), 2}};
+  }
+  motifOctave = random(1, 4);
+  phraseOctave = motifOctave;
+  nextMotif = motifIndex = 0;
+  stepsUntilMotifNote = random(2, 6);
+  stepsUntilBlip = 2;
+}
+
+void playMelodyStep(bool accented) {
+  if (stepsUntilMotifNote > 0) --stepsUntilMotifNote;
+  if (!motifCount || (motifIndex == 0 && stepsUntilMotifNote > 2)) {
+    if (stepsUntilBlip > 0) --stepsUntilBlip;
+    if (accented && stepsUntilBlip == 0) {
+      playLeadNote(random(5), random(1, 4), 2);
+      int delayHalfSeconds = motifCount ? random(3, 7) : 2 * random(2, 5);
+      stepsUntilBlip = 1 + delayHalfSeconds * bpm / 60;
+    }
+  }
+  if (!motifCount || stepsUntilMotifNote > 0 || (motifIndex == 0 && !accented)) {
+    return;
+  }
+  // Start on a kick or snare, then follow the phrase rhythm across the drum pattern.
+  const Motif &motif = motifs[nextMotif];
+  int spacing = motif.spacings[motifIndex];
+  playLeadNote(motif.degrees[motifIndex], phraseOctave, spacing);
+  if (++motifIndex < 4) {
+    stepsUntilMotifNote = spacing;
+    return;
+  }
+  motifIndex = 0;
+  nextMotif = (nextMotif + 1) % motifCount;
+  stepsUntilMotifNote = 4 + random(5, 12) * bpm / 30;
+  stepsUntilBlip = random(2, 5);
+  phraseOctave = motifOctave;
+  if (random(4) == 0) phraseOctave += (motifOctave == 3 ? -1 : 1);
+}
+
 void newScene() {
   tonic = 36 + random(12);
   mode = random(2);
-  int bpm = random(48, 241);
+  bpm = random(48, 241);
   beat = rate * 60 / bpm;
   kickLength = min(uint32_t(rate / 5), beat / 2);
   snareLength = min(uint32_t(rate * 16 / 100), beat / 2);
@@ -55,7 +117,8 @@ void newScene() {
   root.shape = random(4);
   fifth.shape = random(4);
   color.shape = random(4);
-  leadShape = random(4);
+  lead.shape = random(4);
+  randomizeMelody();
   float randomAmount = random(1000) / 1000.0f;
   float fasterTempoBias = 1.0f + (bpm - 48) / 46.0f;
   int swellSeconds = 24 + int(52.0f * powf(randomAmount, fasterTempoBias));
@@ -119,24 +182,18 @@ void loop() {
       if (kickPattern[step]) kickEnvelope = kickLength;
       if (snarePattern[step]) snareEnvelope = snareLength;
       if (hatPattern[step]) hatEnvelope = rate * 35 / 1000;
-      if ((kickPattern[step] || snarePattern[step]) && random(100) < 58) {
-        duration = beat * random(4, 13) / 2;
-        lead.tune(hz(tonic + 12 * random(1, 4) + scales[mode][random(5)]));
-        lead.shape = leadShape;
-        remaining = duration;
-        melodyActive = true;
-      }
+      playMelodyStep(kickPattern[step] || snarePattern[step]);
       beatRemaining = beat / 2;
       ++drumBeat;
       if (step == 7) randomizeDrumBar();
     }
     // Short attack, then a plucked decay and a little space before the next note.
     int melody = 0;
-    if (melodyActive && remaining) {
+    if (remaining) {
       int attack = min(uint32_t(256), duration - remaining);
       int decay = int(remaining * 256 / duration);
       melody = lead.sample() * attack / 256 * decay / 256 * decay / 256;
-      if (--remaining == 0) melodyActive = false;
+      --remaining;
     }
     int breath = (32768 + swell.sample()) / 256;
     int colorBreath = (32768 + colorSwell.sample()) / 256;

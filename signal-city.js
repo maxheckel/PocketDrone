@@ -236,6 +236,7 @@ function createSignalCity() {
   let tempo = 88;
   let scrollDirection = 1;
   let view;
+  let flock;
 
   function rebuild(width, height) {
     const random = cityRandom(seed);
@@ -255,8 +256,11 @@ function createSignalCity() {
     const near = createTerrainStrip(horizon, palette, seed ^ 0x13c6b5b9, terrainIndex, true);
     const farFrame = cityLayer(width + 1, horizon + 4);
     const nearFrame = cityLayer(width + 1, horizon + 4);
+    const flight = cityLayer(width, horizon);
+    const flightContext = flight.getContext('2d');
     paintCityWater(water.getContext('2d'), width, height, horizon, palette);
     const reflection = cityLayer(width, Math.max(1, height - horizon));
+    const flightReflection = cityLayer(width, reflection.height);
     const starReflection = stars ? cityLayer(width, reflection.height) : null;
     const reflectionContext = reflection.getContext('2d');
     const motes = Array.from({ length: palette.daylight ? 0 : Math.floor(width / 6) }, () => ({
@@ -268,7 +272,8 @@ function createSignalCity() {
     const atmosphere = createWeatherView(width, height, horizon, palette, weather, random);
     view = {
       width, height, horizon, sunX, radius, sunY, sky, stars, moon, far, near, farFrame,
-      nearFrame, water, motes, reflections, reflection, reflectionContext, starReflection, weather, atmosphere
+      nearFrame, flight, flightContext, water, motes, reflections, reflection, reflectionContext,
+      flightReflection, starReflection, weather, atmosphere
     };
   }
 
@@ -331,11 +336,12 @@ function createSignalCity() {
     const departure = 3 + random() * 9;
     const duration = 10 + random() * 8;
     const elapsed = time % intervalLength - departure;
-    if (elapsed < 0 || elapsed >= duration || (interval > 0 && random() < 0.25)) return;
+    if (elapsed < 0 || elapsed >= duration || (interval > 0 && random() < 0.25)) return false;
 
     const direction = random() < 0.5 ? -1 : 1;
     const progress = elapsed / duration;
-    const distance = progress * (width + 112) - 24;
+    const travel = width + 72;
+    const distance = progress * travel - 20;
     const altitude = horizon * (0.17 + random() * 0.27);
     const climb = (random() - 0.5) * horizon * 0.12;
     const x = Math.round((direction > 0 ? distance : width - distance) + pointer.x * 3);
@@ -344,44 +350,92 @@ function createSignalCity() {
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(direction, 1);
-    ctx.fillStyle = night ? '#a9c5f5' : palette.voice;
-    for (let trail = 18; trail < 76; trail += 4) {
-      ctx.globalAlpha = (1 - trail / 76) * visibility * 0.46;
-      const trailY = -Math.round(climb * trail / (width + 112));
-      ctx.fillRect(-trail, trailY, 3, 1);
-      ctx.fillRect(-trail - 1, trailY + 2, 3, 1);
+    ctx.fillStyle = palette.haze;
+    for (let trail = 12; trail < 48; trail += 3) {
+      ctx.globalAlpha = (1 - trail / 48) * visibility * 0.33;
+      const trailY = -Math.round(climb * trail / travel);
+      ctx.fillRect(-trail, trailY, 2, 1);
+      ctx.fillRect(-trail - 1, trailY + 1, 2, 1);
     }
 
     // Draw the same silhouette facing either direction.
-    ctx.globalAlpha = 0.35 + visibility * 0.65;
-    ctx.fillStyle = palette.ink;
-    ctx.fillRect(-11, -1, 21, 4);
-    ctx.fillRect(-10, -5, 3, 4);
-    ctx.fillRect(-5, 1, 8, 4);
-    ctx.fillStyle = night ? '#91a7ca' : palette.light;
-    ctx.fillRect(-10, 0, 19, 2);
-    ctx.fillRect(9, 0, 2, 1);
-    ctx.fillRect(-9, -4, 2, 4);
-    ctx.fillRect(-6, -2, 4, 2);
-    ctx.fillRect(-2, 1, 5, 2);
-    ctx.fillRect(-4, 3, 5, 2);
+    ctx.globalAlpha = 0.48 + visibility * 0.4;
+    ctx.fillStyle = palette.far;
+    ctx.fillRect(-7, 0, 14, 2);
+    ctx.fillRect(7, 0, 1, 1);
+    ctx.fillRect(-7, -3, 1, 3);
+    ctx.fillRect(-6, -2, 3, 2);
+    ctx.fillRect(-3, 2, 5, 1);
+    ctx.fillRect(-4, 3, 4, 1);
+    ctx.fillStyle = palette.haze;
+    ctx.globalAlpha = visibility * 0.63;
+    ctx.fillRect(-7, -3, 1, 2);
+    ctx.fillRect(-5, 0, 13, 1);
+    ctx.fillRect(-3, 2, 3, 1);
     ctx.fillStyle = palette.shadow;
-    ctx.fillRect(6, 0, 2, 1);
-    ctx.fillRect(-2, 1, 2, 1);
+    ctx.fillRect(5, 0, 2, 1);
     if (elapsed % 1.8 < 0.15) {
-      ctx.fillStyle = '#ff8874';
-      ctx.fillRect(-4, 4, 1, 1);
-      ctx.fillStyle = '#f0fbff';
-      ctx.fillRect(-10, 0, 1, 1);
+      ctx.fillStyle = palette.neon;
+      ctx.fillRect(-4, 3, 1, 1);
+      ctx.fillStyle = palette.light;
+      ctx.fillRect(-7, 0, 1, 1);
     }
     ctx.restore();
+    return true;
+  }
+
+  function drawFlock(ctx, width, horizon, time, visibility, pointer) {
+    const intervalLength = 31;
+    const interval = Math.floor(time / intervalLength);
+    if (flock?.interval !== interval) {
+      const random = cityRandom(seed ^ Math.imul(interval + 1, 0x27d4eb2f));
+      const count = 4 + Math.floor(random() * 6);
+      flock = {
+        interval, passes: random() > 0.28,
+        departure: 2 + random() * 10,
+        duration: 9 + random() * 9,
+        direction: random() < 0.5 ? -1 : 1,
+        altitude: 0.23 + random() * 0.31,
+        lift: (random() - 0.5) * 0.17,
+        birds: Array.from({ length: count }, (_, index) => ({
+          trail: index * 4 + random() * 5,
+          offset: (index % 2 ? -1 : 1) * Math.ceil(index / 2) * 3 + (random() - 0.5) * 8,
+          wingspan: random() < 0.7 ? 2 : 1,
+          flap: 6 + random() * 7,
+          phase: random() * Math.PI * 2
+        }))
+      };
+    }
+    const elapsed = time % intervalLength - flock.departure;
+    if (!flock.passes || elapsed < 0 || elapsed >= flock.duration) return false;
+    const progress = elapsed / flock.duration;
+    const travel = (width + 64) * progress - 10;
+    const centerX = (flock.direction > 0 ? travel : width - travel) + pointer.x * 3;
+    const centerY = horizon * (flock.altitude + flock.lift * Math.sin(progress * Math.PI)) + pointer.y * 2;
+    ctx.fillStyle = night ? palette.haze : palette.shadow;
+    ctx.globalAlpha = 0.54 + visibility * 0.32;
+    for (const bird of flock.birds) {
+      const x = Math.round(centerX - flock.direction * bird.trail);
+      const y = Math.round(centerY + bird.offset + Math.sin(elapsed * 1.7 + bird.phase) * 2);
+      const wing = Math.round(Math.sin(elapsed * bird.flap + bird.phase));
+      ctx.fillRect(x - bird.wingspan + 1, y, bird.wingspan * 2 - 1, 1);
+      ctx.fillRect(x - bird.wingspan, y + wing, 1, 1);
+      ctx.fillRect(x + bird.wingspan, y + wing, 1, 1);
+    }
+    ctx.globalAlpha = 1;
+    return true;
+  }
+
+  function waterline(width, height) {
+    if (!view || width !== view.width || height !== view.height) rebuild(width, height);
+    return view.horizon;
   }
 
   function draw(ctx, width, height, time, energy, pointer, wordReflection) {
-    if (!view || width !== view.width || height !== view.height) rebuild(width, height);
+    const horizon = waterline(width, height);
     const {
-      horizon, sunX, radius, sunY, sky, stars, moon, far, near, farFrame, nearFrame, water,
-      motes, reflections, reflection, reflectionContext, weather, atmosphere
+      sunX, radius, sunY, sky, stars, moon, far, near, farFrame, nearFrame, water,
+      flight, flightContext, flightReflection, motes, reflections, reflection, reflectionContext, weather, atmosphere
     } = view;
     const { bass, middle, treble } = energy;
     const scrollSpeed = scrollDirection * (4 + (Math.min(tempo, 140) - 48) * 0.025);
@@ -391,7 +445,11 @@ function createSignalCity() {
     ctx.drawImage(sky, 0, 0);
     drawSkyLight(ctx, sunX, sunY, radius, bass, weather.sunVisibility, moon);
     if (night) drawShootingStar(ctx, time, width, horizon, seed, weather.starVisibility, pointer);
-    if (terrainIndex === 0) drawPlane(ctx, width, horizon, time, weather.sunVisibility, pointer);
+    flightContext.clearRect(0, 0, width, horizon);
+    const hasPlane = terrainIndex === 0 && drawPlane(flightContext, width, horizon, time, weather.sunVisibility, pointer);
+    const hasFlock = drawFlock(flightContext, width, horizon, time, weather.sunVisibility, pointer);
+    const flightVisible = hasPlane || hasFlock;
+    if (flightVisible) ctx.drawImage(flight, 0, 0);
     atmosphere.drawClouds(ctx, time, pointer);
 
     ctx.fillStyle = palette.voice;
@@ -423,6 +481,19 @@ function createSignalCity() {
       reflectionContext.fillRect(0, 0, reflection.width, reflection.height);
       reflectionContext.restore();
     }
+    if (flightVisible) {
+      // Reflect the visible silhouettes, excluding anything behind the terrain.
+      flightContext.globalCompositeOperation = 'destination-out';
+      flightContext.drawImage(farFrame, farShift, 0);
+      flightContext.drawImage(nearFrame, nearShift, 0);
+      flightContext.globalCompositeOperation = 'source-over';
+      const surface = flightReflection.getContext('2d');
+      const flightReflectionScale = 0.45;
+      surface.resetTransform();
+      surface.clearRect(0, 0, flightReflection.width, flightReflection.height);
+      surface.setTransform(1, 0, 0, -flightReflectionScale, 0, horizon * flightReflectionScale);
+      surface.drawImage(flight, 0, 0);
+    }
     ctx.globalAlpha = 1;
     if (terrainIndex === 0) drawTransit(ctx, width, horizon, time, middle);
     ctx.drawImage(water, 0, 0);
@@ -433,9 +504,15 @@ function createSignalCity() {
       const shift = Math.round(Math.sin(time * 2.2 + row * 0.26) * (1 + depth * 6 + bass * 4) * weather.chop);
       const left = Math.max(0, shift);
       const right = Math.min(width, width + shift);
+      if (right <= left) continue;
       const opacity = (night ? 0.62 : 0.52) * (1 - depth) ** 2;
       ctx.globalAlpha = row % 2 === 0 ? opacity : opacity * 0.48;
-      if (right > left) ctx.drawImage(reflection, left - shift, row, right - left, 1, left, horizon + row, right - left, 1);
+      const span = right - left;
+      ctx.drawImage(reflection, left - shift, row, span, 1, left, horizon + row, span, 1);
+      if (flightVisible) {
+        ctx.globalAlpha = (row % 2 === 0 ? 0.58 : 0.38) * (1 - depth * 0.7);
+        ctx.drawImage(flightReflection, left - shift, row, span, 1, left, horizon + row, span, 1);
+      }
     }
     if (stars) drawReflectedStars(ctx, view, palette, time, bass, farShift, nearShift);
     const glint = palette.daylight ? '#9cd7ed' : palette.neon;
@@ -460,7 +537,7 @@ function createSignalCity() {
   }
 
   return {
-    draw,
+    draw, waterline,
     get description() {
       const timeOfDay = palette.daylight ? 'in daylight' : night ? 'at night' : 'at dusk';
       return `Audio-reactive pixel-art ${terrains[terrainIndex]} ${timeOfDay} with ${landscapeWeather[weatherIndex].description}`;
@@ -482,6 +559,7 @@ function createSignalCity() {
       tempo = scene.bpm;
       seed = (scene.bpm << 20) ^ (scene.tonic << 12) ^ Math.floor(Math.random() * 0xffffffff);
       view = null;
+      flock = null;
       const style = document.documentElement.style;
       style.setProperty('--acid', palette.light);
       style.setProperty('--cyan', palette.voice);
