@@ -42,6 +42,7 @@
 <script src="signal-weather.js"></script>
 <script src="signal-terrain.js"></script>
 <script src="signal-moon.js"></script>
+<script src="signal-flock.js"></script>
 <script src="visualizer.js"></script>
 <script>
 const audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -486,6 +487,8 @@ function playBeat(when, index, beatLength) {
   const stepLength = beatLength / 2;
   const hasKick = scene.drumPattern.kicks[position];
   const hasSnare = scene.drumPattern.snares[position];
+  const quarterNote = position % 2 === 0;
+  if (quarterNote || hasKick || hasSnare) monitor.queueBeat(when, quarterNote, hasKick, hasSnare);
   if (hasKick) kick(when, scene.drumSet.kickHz, stepLength);
   if (hasSnare) {
     tonalDrum(when, Math.min(0.16, stepLength), 0.09, scene.drumSet.snareHz, 'triangle', 900);
@@ -538,8 +541,8 @@ playButton.addEventListener('click', async () => {
     scene = randomScene();
     playing = true;
     startDrone();
-    schedule();
     updateSceneDisplay();
+    schedule();
   } else {
     playing = false;
     clearTimeout(noteTimer);

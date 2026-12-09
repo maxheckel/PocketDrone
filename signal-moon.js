@@ -32,6 +32,11 @@ function moonNoise(seed, x, y) {
   return upper * (1 - v) + lower * v;
 }
 
+function moonRowSpan(radius, row) {
+  if (Math.abs(row) > radius) return -1;
+  return Math.floor(Math.sqrt((radius + 0.35) ** 2 - row * row));
+}
+
 function makeMoonSprite(radius, seed, palette) {
   const sprite = cityLayer(radius * 2 + 1, radius * 2 + 1);
   const ctx = sprite.getContext('2d');
@@ -41,11 +46,10 @@ function makeMoonSprite(radius, seed, palette) {
   const cos = Math.cos(tilt);
   const sin = Math.sin(tilt);
   const craters = [[0.54, -0.28, 0.07], [-0.23, 0.53, 0.09], [0.19, 0.69, 0.045], [-0.56, 0.15, 0.055]];
-  const discRadius = radius + 0.35;
 
   for (let row = -radius; row <= radius; row++) {
     const y = row / radius;
-    const span = Math.floor(Math.sqrt(discRadius * discRadius - row * row));
+    const span = moonRowSpan(radius, row);
     for (let column = -span; column <= span; column++) {
       const x = column / radius;
       const z = Math.sqrt(Math.max(0, 1 - x * x - y * y));

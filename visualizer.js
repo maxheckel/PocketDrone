@@ -80,6 +80,7 @@ function createSignalMonitor(audio, analyser) {
   let db = -60;
   let sceneWipe;
   let sceneStartedAt = 0;
+  const pendingBeats = [];
   let spokenWord;
   let wordReflection;
 
@@ -155,7 +156,14 @@ function createSignalMonitor(audio, analyser) {
     energy.bass += ((running ? bandPower(35, 145) : 0) - energy.bass) * 0.35;
     energy.middle += ((running ? bandPower(160, 1400) : 0) - energy.middle) * 0.3;
     energy.treble += ((running ? bandPower(2100, 10500) : 0) - energy.treble) * 0.4;
-    const sceneTime = running && !reducedMotion.matches ? now - sceneStartedAt : 0;
+    const animated = running && !reducedMotion.matches;
+    const sceneTime = animated ? now - sceneStartedAt : 0;
+    while (pendingBeats.length && pendingBeats[0].when <= now) {
+      const beat = pendingBeats.shift();
+      if (animated && beat.when >= sceneStartedAt && now - beat.when <= 0.25) {
+        city.beat(beat.when - sceneStartedAt, beat.quarterNote, beat.hasKick, beat.hasSnare);
+      }
+    }
     city.draw(ctx, width, height, sceneTime, energy, camera, reflection);
     drawSceneWipe(width, height);
   }
@@ -208,6 +216,11 @@ function createSignalMonitor(audio, analyser) {
   canvas.setAttribute('aria-label', city.description);
 
   return {
+    queueBeat(when, quarterNote, hasKick, hasSnare) {
+      if (when < audio.currentTime - 0.25) return;
+      if (pendingBeats.length >= 16) pendingBeats.shift();
+      pendingBeats.push({ when, quarterNote, hasKick, hasSnare });
+    },
     setWord(text, startsAt, endsAt) {
       captionText.textContent = '';
       spokenWord = undefined;
@@ -236,13 +249,17 @@ function createSignalMonitor(audio, analyser) {
       }
       palette = city.setScene(scene);
       sceneStartedAt = audio.currentTime;
+      pendingBeats.length = 0;
       wordReflection = undefined;
       canvas.setAttribute('aria-label', city.description);
       draw();
     },
     setPlaying(playing) {
       running = playing;
-      if (!playing) sceneWipe = null;
+      if (!playing) {
+        sceneWipe = null;
+        pendingBeats.length = 0;
+      }
       cancelAnimationFrame(frame);
       draw();
       updateMeter();
