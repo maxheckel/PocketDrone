@@ -3,38 +3,61 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pocket Drone Preview</title>
-  <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101611; color: #eef1df; }
-    body { max-width: 620px; margin: 12vh auto; padding: 24px; }
-    h1 { font-size: clamp(2rem, 7vw, 3.6rem); margin: 0 0 .35em; letter-spacing: -.04em; }
-    p { color: #b7c1ac; line-height: 1.55; }
-    .controls { display: flex; gap: 12px; flex-wrap: wrap; margin: 2rem 0; }
-    button { border: 0; border-radius: 999px; padding: 14px 22px; font: inherit; font-weight: 650; cursor: pointer; background: #d4e88f; color: #17200f; }
-    button.secondary { background: #303b31; color: #eef1df; }
-    #status { min-height: 1.5em; color: #d4e88f; }
-    #spoken-word { min-height: 1.2em; margin: 1.5rem 0; color: #d4e88f; font-size: clamp(2rem, 8vw, 4rem); font-weight: 650; letter-spacing: -.04em; }
-    .note { font-size: .9rem; color: #8e9b89; }
-  </style>
+  <meta name="theme-color" content="#101110">
+  <title>Pocket Drone — Procedural Audio Console</title>
+  <link rel="stylesheet" href="preview.css">
 </head>
 <body>
-  <h1>Pocket Drone</h1>
-  <p>Hear the randomized wave shapes, three-note drone, and sparse melody. Start playback, then randomize the whole scene.</p>
-  <div class="controls">
-    <button id="play">Start listening</button>
-    <button id="randomize" class="secondary" disabled>Randomize</button>
-  </div>
-  <p id="spoken-word" aria-live="polite">Words will appear here.</p>
-  <p id="status" aria-live="polite">Audio starts only after you press Start listening.</p>
-  <p class="note">This previews the musical idea. It does not compile or emulate the Pico, audio pack, or headphone output.</p>
+  <main class="shell">
+    <section class="display" aria-label="Live audio visualizer">
+      <div class="display-tools">
+        <span id="status" class="status" role="status">Standby</span>
+      </div>
+      <canvas id="visualizer" aria-label="Audio-reactive pixel-art landscape" role="img"></canvas>
+      <p id="spoken-word" class="word" aria-label="Spoken word" aria-live="polite"></p>
+    </section>
+    <div class="controls">
+      <div class="transport">
+        <button id="play" class="play" type="button">
+          <span class="play-icon" aria-hidden="true"></span><span id="play-label">Play</span>
+        </button>
+        <button id="randomize" class="randomize" type="button" disabled>
+          <span aria-hidden="true">↻</span> Randomize
+        </button>
+      </div>
+      <div class="meter-row" role="group" aria-label="Output level">
+        <div id="level-meter" class="level-meter" aria-hidden="true"></div>
+        <span id="level-value" aria-label="Output level in decibels relative to full scale">−∞ dBFS</span>
+      </div>
+      <dl class="scene">
+        <div><dt>Tempo</dt><dd><span id="scene-tempo">—</span> <small>BPM</small></dd></div>
+        <div><dt>Key</dt><dd id="scene-key">—</dd></div>
+      </dl>
+    </div>
+  </main>
+<script src="signal-city.js"></script>
+<script src="signal-weather.js"></script>
+<script src="signal-terrain.js"></script>
+<script src="visualizer.js"></script>
 <script>
 const audio = new (window.AudioContext || window.webkitAudioContext)();
+const analyser = audio.createAnalyser();
+analyser.fftSize = 4096;
+analyser.minDecibels = -88;
+analyser.maxDecibels = -24;
+analyser.connect(audio.destination);
+const monitor = createSignalMonitor(audio, analyser);
+const playButton = document.querySelector('#play');
+const playLabel = document.querySelector('#play-label');
+const randomizeButton = document.querySelector('#randomize');
+const status = document.querySelector('#status');
 const scaleOptions = [[0, 2, 4, 7, 9], [0, 3, 5, 7, 10]];
 const names = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
 let scene = null;
 let playing = false;
-let nextNote = 0;
 let noteTimer;
+let mixOutput;
+let droneFrame;
 let droneOsc = [];
 let droneLayers = [];
 let droneGain;
@@ -56,7 +79,107 @@ const wordBank = [
   { word: 'stillness', phonemes: ['s', 't', 'ih', 'l', 'n', 'eh', 's'] },
   { word: 'transcendence', phonemes: ['t', 'r', 'ae', 'n', 's', 'eh', 'n', 's'] },
   { word: 'tenderness', phonemes: ['t', 'eh', 'n', 'd', 'er', 'n', 'eh', 's'] },
-  { word: 'possibility', phonemes: ['p', 'uh', 's', 'ih', 'b', 'ih', 'l', 'ih', 't', 'ee'] }
+  { word: 'possibility', phonemes: ['p', 'uh', 's', 'ih', 'b', 'ih', 'l', 'ih', 't', 'ee'] },
+  { word: 'dawn', phonemes: ['d', 'ah', 'n'] },
+  { word: 'dusk', phonemes: ['d', 'uh', 's', 'k'] },
+  { word: 'mist', phonemes: ['m', 'ih', 's', 't'] },
+  { word: 'rain', phonemes: ['r', 'ay', 'n'] },
+  { word: 'snow', phonemes: ['s', 'n', 'oh'] },
+  { word: 'frost', phonemes: ['f', 'r', 'ah', 's', 't'] },
+  { word: 'thunder', phonemes: ['th', 'uh', 'n', 'd', 'er'], stressedVowel: 1 },
+  { word: 'storm', phonemes: ['s', 't', 'oh', 'r', 'm'] },
+  { word: 'wind', phonemes: ['w', 'ih', 'n', 'd'] },
+  { word: 'haze', phonemes: ['h', 'ay', 'z'] },
+  { word: 'moon', phonemes: ['m', 'oo', 'n'] },
+  { word: 'starlight', phonemes: ['s', 't', 'ah', 'r', 'l', 'eye', 't'], stressedVowel: 2 },
+  { word: 'sunlight', phonemes: ['s', 'uh', 'n', 'l', 'eye', 't'], stressedVowel: 1 },
+  { word: 'twilight', phonemes: ['t', 'w', 'eye', 'l', 'eye', 't'], stressedVowel: 2 },
+  { word: 'moonlight', phonemes: ['m', 'oo', 'n', 'l', 'eye', 't'], stressedVowel: 1 },
+  { word: 'night', phonemes: ['n', 'eye', 't'] },
+  { word: 'star', phonemes: ['s', 't', 'ah', 'r'] },
+  { word: 'sky', phonemes: ['s', 'k', 'eye'] },
+  { word: 'eclipse', phonemes: ['ih', 'k', 'l', 'ih', 'p', 's'], stressedVowel: 3 },
+  { word: 'comet', phonemes: ['k', 'ah', 'm', 'ih', 't'], stressedVowel: 1 },
+  { word: 'brook', phonemes: ['b', 'r', 'oo', 'k'] },
+  { word: 'stream', phonemes: ['s', 't', 'r', 'ee', 'm'] },
+  { word: 'lake', phonemes: ['l', 'ay', 'k'] },
+  { word: 'sea', phonemes: ['s', 'ee'] },
+  { word: 'tide', phonemes: ['t', 'eye', 'd'] },
+  { word: 'reef', phonemes: ['r', 'ee', 'f'] },
+  { word: 'sand', phonemes: ['s', 'ae', 'n', 'd'] },
+  { word: 'shore', phonemes: ['sh', 'oh', 'r'] },
+  { word: 'delta', phonemes: ['d', 'eh', 'l', 't', 'schwa'], stressedVowel: 1 },
+  { word: 'ripple', phonemes: ['r', 'ih', 'p', 'schwa', 'l'], stressedVowel: 1 },
+  { word: 'pine', phonemes: ['p', 'eye', 'n'] },
+  { word: 'fern', phonemes: ['f', 'er', 'n'] },
+  { word: 'moss', phonemes: ['m', 'ah', 's'] },
+  { word: 'elm', phonemes: ['eh', 'l', 'm'] },
+  { word: 'cedar', phonemes: ['s', 'ee', 'd', 'er'], stressedVowel: 1 },
+  { word: 'bark', phonemes: ['b', 'ah', 'r', 'k'] },
+  { word: 'glade', phonemes: ['g', 'l', 'ay', 'd'] },
+  { word: 'meadow', phonemes: ['m', 'eh', 'd', 'oh'], stressedVowel: 1 },
+  { word: 'stone', phonemes: ['s', 't', 'oh', 'n'] },
+  { word: 'earth', phonemes: ['er', 'th'] },
+  { word: 'bloom', phonemes: ['b', 'l', 'oo', 'm'] },
+  { word: 'petal', phonemes: ['p', 'eh', 't', 'schwa', 'l'], stressedVowel: 1 },
+  { word: 'root', phonemes: ['r', 'oo', 't'] },
+  { word: 'seed', phonemes: ['s', 'ee', 'd'] },
+  { word: 'garden', phonemes: ['g', 'ah', 'r', 'd', 'schwa', 'n'], stressedVowel: 1 },
+  { word: 'pollen', phonemes: ['p', 'ah', 'l', 'schwa', 'n'], stressedVowel: 1 },
+  { word: 'leaf', phonemes: ['l', 'ee', 'f'] },
+  { word: 'thorn', phonemes: ['th', 'oh', 'r', 'n'] },
+  { word: 'green', phonemes: ['g', 'r', 'ee', 'n'] },
+  { word: 'honey', phonemes: ['h', 'uh', 'n', 'ee'], stressedVowel: 1 },
+  { word: 'ember', phonemes: ['eh', 'm', 'b', 'er'], stressedVowel: 0 },
+  { word: 'flare', phonemes: ['f', 'l', 'eh', 'r'] },
+  { word: 'spark', phonemes: ['s', 'p', 'ah', 'r', 'k'] },
+  { word: 'flame', phonemes: ['f', 'l', 'ay', 'm'] },
+  { word: 'ash', phonemes: ['ae', 'sh'] },
+  { word: 'cinder', phonemes: ['s', 'ih', 'n', 'd', 'er'], stressedVowel: 1 },
+  { word: 'glow', phonemes: ['g', 'l', 'oh'] },
+  { word: 'heat', phonemes: ['h', 'ee', 't'] },
+  { word: 'candle', phonemes: ['k', 'ae', 'n', 'd', 'schwa', 'l'], stressedVowel: 1 },
+  { word: 'lantern', phonemes: ['l', 'ae', 'n', 't', 'er', 'n'], stressedVowel: 1 },
+  { word: 'echo', phonemes: ['eh', 'k', 'oh'], stressedVowel: 0 },
+  { word: 'pulse', phonemes: ['p', 'uh', 'l', 's'] },
+  { word: 'tempo', phonemes: ['t', 'eh', 'm', 'p', 'oh'], stressedVowel: 1 },
+  { word: 'tone', phonemes: ['t', 'oh', 'n'] },
+  { word: 'note', phonemes: ['n', 'oh', 't'] },
+  { word: 'chord', phonemes: ['k', 'oh', 'r', 'd'] },
+  { word: 'drone', phonemes: ['d', 'r', 'oh', 'n'] },
+  { word: 'hum', phonemes: ['h', 'uh', 'm'] },
+  { word: 'shimmer', phonemes: ['sh', 'ih', 'm', 'er'], stressedVowel: 1 },
+  { word: 'signal', phonemes: ['s', 'ih', 'g', 'n', 'schwa', 'l'], stressedVowel: 1 },
+  { word: 'dream', phonemes: ['d', 'r', 'ee', 'm'] },
+  { word: 'sleep', phonemes: ['s', 'l', 'ee', 'p'] },
+  { word: 'rest', phonemes: ['r', 'eh', 's', 't'] },
+  { word: 'breath', phonemes: ['b', 'r', 'eh', 'th'] },
+  { word: 'peace', phonemes: ['p', 'ee', 's'] },
+  { word: 'calm', phonemes: ['k', 'ah', 'm'] },
+  { word: 'hope', phonemes: ['h', 'oh', 'p'] },
+  { word: 'trust', phonemes: ['t', 'r', 'uh', 's', 't'] },
+  { word: 'grace', phonemes: ['g', 'r', 'ay', 's'] },
+  { word: 'solace', phonemes: ['s', 'ah', 'l', 'ih', 's'], stressedVowel: 1 },
+  { word: 'depth', phonemes: ['d', 'eh', 'p', 'th'] },
+  { word: 'distance', phonemes: ['d', 'ih', 's', 't', 'schwa', 'n', 's'], stressedVowel: 1 },
+  { word: 'drift', phonemes: ['d', 'r', 'ih', 'f', 't'] },
+  { word: 'memory', phonemes: ['m', 'eh', 'm', 'er', 'ee'], stressedVowel: 1 },
+  { word: 'time', phonemes: ['t', 'eye', 'm'] },
+  { word: 'space', phonemes: ['s', 'p', 'ay', 's'] },
+  { word: 'form', phonemes: ['f', 'oh', 'r', 'm'] },
+  { word: 'shadow', phonemes: ['sh', 'ae', 'd', 'oh'], stressedVowel: 1 },
+  { word: 'spirit', phonemes: ['s', 'p', 'ih', 'r', 'ih', 't'], stressedVowel: 2 },
+  { word: 'soul', phonemes: ['s', 'oh', 'l'] },
+  { word: 'clarity', phonemes: ['k', 'l', 'eh', 'r', 'ih', 't', 'ee'], stressedVowel: 2 },
+  { word: 'kinship', phonemes: ['k', 'ih', 'n', 'sh', 'ih', 'p'], stressedVowel: 1 },
+  { word: 'meaning', phonemes: ['m', 'ee', 'n', 'ih', 'ng'], stressedVowel: 1 },
+  { word: 'patience', phonemes: ['p', 'ay', 'sh', 'schwa', 'n', 's'], stressedVowel: 1 },
+  { word: 'kindness', phonemes: ['k', 'eye', 'n', 'd', 'n', 'schwa', 's'], stressedVowel: 1 },
+  { word: 'strength', phonemes: ['s', 't', 'r', 'eh', 'ng', 'th'] },
+  { word: 'unknown', phonemes: ['uh', 'n', 'n', 'oh', 'n'], stressedVowel: 3 },
+  { word: 'renewal', phonemes: ['r', 'ih', 'n', 'oo', 'schwa', 'l'], stressedVowel: 3 },
+  { word: 'awakening', phonemes: ['schwa', 'w', 'ay', 'k', 'schwa', 'n', 'ih', 'ng'], stressedVowel: 2 },
+  { word: 'freedom', phonemes: ['f', 'r', 'ee', 'd', 'schwa', 'm'], stressedVowel: 2 }
 ];
 const vowelFormants = {
   ee: [300, 2200, 3000], ih: [400, 1900, 2600], eh: [530, 1750, 2500],
@@ -101,7 +224,7 @@ function speakWord(when, beatLength) {
   wordGain?.disconnect();
   wordGain = audio.createGain();
   wordGain.gain.value = 1;
-  wordGain.connect(audio.destination);
+  wordGain.connect(mixOutput);
   const voicePresence = audio.createBiquadFilter();
   voicePresence.type = 'peaking';
   voicePresence.frequency.value = 1700;
@@ -111,8 +234,7 @@ function speakWord(when, beatLength) {
   const speakingScene = scene;
   setTimeout(() => {
     if (playing && scene === speakingScene) {
-      scene.lastWord = entry.word;
-      document.querySelector('#spoken-word').textContent = entry.word;
+      monitor.setWord(entry.word);
     }
   }, (when - audio.currentTime) * 1000);
   // Eight subdivisions per quarter note give short consonants their own slot.
@@ -228,7 +350,7 @@ function randomDrumBar() {
 function startDrone() {
   droneGain = audio.createGain();
   droneGain.gain.value = 0;
-  droneGain.connect(audio.destination);
+  droneGain.connect(mixOutput);
   const third = scene.mode ? 3 : 4;
   for (const [semitones, level] of [[0, 0.035], [7, 0.022], [12 + third, 0.014]]) {
     const osc = audio.createOscillator();
@@ -253,7 +375,7 @@ function animateDrone() {
   droneLayers[0].gain.setTargetAtTime(0.035 * swell, now, 2.5);
   droneLayers[1].gain.setTargetAtTime(0.022 * swell, now, 2.5);
   droneLayers[2].gain.setTargetAtTime(0.014 * colorSwell, now, 2.5);
-  requestAnimationFrame(animateDrone);
+  droneFrame = requestAnimationFrame(animateDrone);
 }
 
 function pluck(midi, when, duration) {
@@ -264,7 +386,7 @@ function pluck(midi, when, duration) {
   env.gain.setValueAtTime(0, when);
   env.gain.linearRampToValueAtTime(0.055, when + 0.025);
   env.gain.exponentialRampToValueAtTime(0.001, when + Math.max(0.12, duration * 0.8));
-  osc.connect(env).connect(audio.destination);
+  osc.connect(env).connect(mixOutput);
   osc.start(when);
   osc.stop(when + duration);
 }
@@ -276,7 +398,7 @@ function tonalDrum(when, duration, level, frequencies, type, cutoff) {
   filter.frequency.value = cutoff;
   env.gain.setValueAtTime(level, when);
   env.gain.exponentialRampToValueAtTime(0.001, when + duration);
-  filter.connect(env).connect(audio.destination);
+  filter.connect(env).connect(mixOutput);
   for (const frequency of frequencies) {
     const osc = audio.createOscillator();
     osc.type = type;
@@ -295,7 +417,7 @@ function kick(when, baseFrequency) {
   osc.frequency.exponentialRampToValueAtTime(baseFrequency * 0.65, when + 0.13);
   env.gain.setValueAtTime(0.24, when);
   env.gain.exponentialRampToValueAtTime(0.001, when + 0.22);
-  osc.connect(env).connect(audio.destination);
+  osc.connect(env).connect(mixOutput);
   osc.start(when);
   osc.stop(when + 0.23);
 }
@@ -339,41 +461,58 @@ function schedule() {
   noteTimer = setTimeout(schedule, 40);
 }
 
-function updateStatus() {
-  const modeName = scene.mode ? 'minor pentatonic' : 'major pentatonic';
-  document.querySelector('#status').textContent = `${names[scene.tonic % 12]} ${modeName} · ${scene.bpm} BPM · swells ${scene.swellSeconds}s / ${scene.colorSwellSeconds}s · drone ${scene.droneShapes.join(', ')} · melody ${scene.leadShape} · randomized drums${scene.lastWord ? ` · voice: ${scene.lastWord}` : ''}`;
+function updateSceneDisplay() {
+  document.querySelector('#scene-tempo').textContent = scene.bpm;
+  document.querySelector('#scene-key').textContent = names[scene.tonic % 12] + (scene.mode ? ' MIN' : ' MAJ');
+  monitor.setWord('');
+  monitor.setScene(scene);
 }
 
-document.querySelector('#play').addEventListener('click', async () => {
-  await audio.resume();
+playButton.addEventListener('click', async () => {
   if (!playing) {
+    playButton.disabled = true;
+    try {
+      await audio.resume();
+    } catch {
+      status.textContent = 'Audio unavailable';
+      return;
+    } finally {
+      playButton.disabled = false;
+    }
+    mixOutput = audio.createGain();
+    mixOutput.connect(analyser);
     scene = randomScene();
     playing = true;
     startDrone();
     schedule();
-    document.querySelector('#play').textContent = 'Stop';
-    document.querySelector('#randomize').disabled = false;
+    updateSceneDisplay();
   } else {
     playing = false;
     clearTimeout(noteTimer);
+    cancelAnimationFrame(droneFrame);
     stopWord();
     droneOsc.forEach(osc => osc.stop());
     droneOsc = [];
     droneLayers = [];
-    document.querySelector('#play').textContent = 'Start listening';
-    document.querySelector('#randomize').disabled = true;
+    const previousOutput = mixOutput;
+    previousOutput.gain.setTargetAtTime(0, audio.currentTime, 0.009);
+    setTimeout(() => previousOutput.disconnect(), 60);
   }
-  updateStatus();
+  document.body.dataset.playing = playing;
+  playLabel.textContent = playing ? 'Stop' : 'Play';
+  randomizeButton.disabled = !playing;
+  status.textContent = playing ? 'Playing' : 'Standby';
+  monitor.setPlaying(playing);
 });
 
-document.querySelector('#randomize').addEventListener('click', () => {
+randomizeButton.addEventListener('click', () => {
   stopWord();
   scene = randomScene();
   droneOsc[0].frequency.setTargetAtTime(frequency(scene.tonic), audio.currentTime, 0.6);
   droneOsc[1].frequency.setTargetAtTime(frequency(scene.tonic + 7), audio.currentTime, 0.6);
   droneOsc[2].frequency.setTargetAtTime(frequency(scene.tonic + (scene.mode ? 15 : 16)), audio.currentTime, 0.6);
   droneOsc.forEach((osc, index) => { osc.type = scene.droneShapes[index]; });
-  updateStatus();
+  updateSceneDisplay();
 });
 </script>
 </body>
