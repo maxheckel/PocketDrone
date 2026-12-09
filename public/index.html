@@ -383,14 +383,17 @@ function speakWord(when, beatLength) {
         }
         filter.Q.value = vowel ? [4, 5, 4][band] : 2.5;
         bandGain.gain.value = [1, 0.85, 0.35][band];
-        source.connect(filter).connect(bandGain).connect(envelope);
+        source.connect(filter);
+        filter.connect(bandGain);
+        bandGain.connect(envelope);
       });
     } else {
       const filter = audio.createBiquadFilter();
       filter.type = 'bandpass';
       filter.frequency.value = breath ? nextVowel?.[1] ?? 1400 : consonantFrequency;
       filter.Q.value = breath ? 0.6 : fricative ? 0.8 : 1.3;
-      source.connect(filter).connect(envelope);
+      source.connect(filter);
+      filter.connect(envelope);
       if (breath) {
         for (const frequency of [829, 1193, 1687, 2179]) {
           const overtone = audio.createOscillator();
@@ -408,7 +411,8 @@ function speakWord(when, beatLength) {
         voicing.frequency.value = pitch;
         voicingFilter.type = 'lowpass';
         voicingFilter.frequency.value = 720;
-        voicing.connect(voicingFilter).connect(envelope);
+        voicing.connect(voicingFilter);
+        voicingFilter.connect(envelope);
         voicing.start(onsetAt);
         voicing.stop(endAt);
       }
@@ -456,7 +460,8 @@ function startDrone() {
       osc.type = shape;
       osc.frequency.value = frequency(scene.tonic + settings.interval);
       blend.gain.value = weight;
-      osc.connect(blend).connect(gain);
+      osc.connect(blend);
+      blend.connect(gain);
       osc.start(now);
       return osc;
     });
@@ -498,7 +503,8 @@ function pluck(midi, when, duration, voice) {
   env.gain.linearRampToValueAtTime(voice.peak, when + Math.min(voice.attack, duration * 0.2));
   env.gain.exponentialRampToValueAtTime(0.001, when + duration * 0.88);
   env.gain.linearRampToValueAtTime(0, when + duration);
-  osc.connect(env).connect(mixOutput);
+  osc.connect(env);
+  env.connect(mixOutput);
   osc.start(when);
   osc.stop(when + duration);
 }
@@ -545,7 +551,8 @@ function tonalDrum(when, duration, level, frequencies, type, cutoff) {
   filter.frequency.value = cutoff;
   env.gain.setValueAtTime(level, when);
   env.gain.exponentialRampToValueAtTime(0.001, when + duration);
-  filter.connect(env).connect(drumOutput);
+  filter.connect(env);
+  env.connect(drumOutput);
   for (const frequency of frequencies) {
     const osc = audio.createOscillator();
     osc.type = type;
@@ -565,7 +572,8 @@ function kick(when, baseFrequency, stepLength) {
   osc.frequency.exponentialRampToValueAtTime(baseFrequency * 0.65, when + duration * (0.13 / 0.23));
   env.gain.setValueAtTime(0.24, when);
   env.gain.exponentialRampToValueAtTime(0.001, when + duration * (0.22 / 0.23));
-  osc.connect(env).connect(drumOutput);
+  osc.connect(env);
+  env.connect(drumOutput);
   osc.start(when);
   osc.stop(when + duration);
 }
@@ -614,19 +622,43 @@ function updateSceneDisplay() {
   monitor.setScene(scene);
 }
 
-async function requestPlayback() {
-  if (playing) return;
+function setAudioSession(type) {
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = type;
+  } catch {
+    // The default session is usable when the browser declines the requested type.
+  }
+}
+
+function primeAudioOutput() {
+  // Start a silent source while the tap still has user activation on iOS.
+  const source = audio.createBufferSource();
+  source.buffer = audio.createBuffer(1, 1, audio.sampleRate);
+  source.connect(audio.destination);
+  source.onended = () => source.disconnect();
+  source.start();
+}
+
+async function requestPlayback(event) {
+  if (playing && audio.state === 'running') return;
   playbackRequested = true;
+  if (event?.isTrusted) setAudioSession('playback');
   if (audio.state !== 'running') {
     try {
+      if (event?.isTrusted) primeAudioOutput();
       await audio.resume();
     } catch {
-      if (playbackRequested && !playing && audio.state === 'closed') status.textContent = 'Audio unavailable';
+      if (playbackRequested && audio.state === 'closed') status.textContent = 'Audio unavailable';
       return;
     }
   }
-  if (!playbackRequested || playing || audio.state !== 'running') return;
+  if (!playbackRequested || audio.state !== 'running') return;
+  if (playing) {
+    updatePlaybackControls();
+    return;
+  }
 
+  setAudioSession('playback');
   document.removeEventListener('click', startOnInteraction);
   document.removeEventListener('keydown', startOnInteraction);
   mixOutput = audio.createGain();
@@ -652,28 +684,40 @@ function stopPlayback() {
   droneBank = undefined;
   const previousOutput = mixOutput;
   previousOutput.gain.setTargetAtTime(0, audio.currentTime, 0.009);
-  setTimeout(() => previousOutput.disconnect(), 60);
+  setTimeout(() => {
+    previousOutput.disconnect();
+    if (!playbackRequested) setAudioSession('auto');
+  }, 60);
   updatePlaybackControls();
 }
 
 function updatePlaybackControls() {
-  document.body.dataset.playing = playing;
-  playLabel.textContent = playing ? 'Stop' : 'Play';
-  randomizeButton.disabled = !playing;
-  status.textContent = playing ? 'Playing' : 'Standby';
-  monitor.setPlaying(playing);
+  const audible = playing && audio.state === 'running';
+  document.body.dataset.playing = audible;
+  playLabel.textContent = audible ? 'Stop' : playing ? 'Resume' : 'Play';
+  randomizeButton.disabled = !audible;
+  status.textContent = audible ? 'Playing' : playing ? 'Audio paused' : 'Standby';
+  monitor.setPlaying(audible);
 }
 
 function startOnInteraction(event) {
   if (playButton.contains(event.target)) return;
   if (event.type === 'keydown' && (event.repeat || event.key === 'Tab' || event.key === 'Escape' ||
     event.ctrlKey || event.metaKey || event.altKey)) return;
-  requestPlayback();
+  requestPlayback(event);
 }
 
-playButton.addEventListener('click', () => {
-  if (playing) stopPlayback();
-  else requestPlayback();
+playButton.addEventListener('click', event => {
+  if (playing && audio.state === 'running') stopPlayback();
+  else requestPlayback(event);
+});
+
+audio.addEventListener('statechange', () => {
+  if (playing) updatePlaybackControls();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && playing && audio.state !== 'running') requestPlayback();
 });
 
 randomizeButton.addEventListener('click', () => {
