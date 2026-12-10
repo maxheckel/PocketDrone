@@ -25,6 +25,12 @@ Open `public/index.html` in your browser. For Laravel Forge, use an HTML site wi
 
 The browser adds a quiet synthesized voice that sings generated words and short lyrics in the song's scale. A new song brings a new landscape, with a roughly 42-second dissolve for automatic changes and a short dissolve when you click Randomize. The playback controls show the current tonic, scale, tempo, and meter.
 
+## Raspberry Pi 5 and Pirate Audio PIM483
+
+The native player in `pi5/` uses the same procedural synth and landscape code as the web preview. It runs offline and sends music to the PIM483 line output. The LCD shows the artwork, key, BPM, meter, and scale. Use **A** to randomize, **B** to pause or resume, **X** to turn up the volume, and **Y** to turn it down.
+
+Enable `dtparam=spi=on`, `dtoverlay=hifiberry-dac`, and `gpio=25=op,dh` in the Pi's boot config. The player uses Node.js 22 or newer, PipeWire, and the `PIL`, `spidev`, and `lgpio` Python modules. Install the locked Node dependencies with `npm ci --prefix pi5` during setup, or transfer a matching Linux ARM64 install to an offline Pi. `python3 pi5/pim483_player.py` starts the player from this checkout. The included systemd user unit uses the deployed paths under `~/PocketDrone-native` and `~/.local/lib/pocket-drone` and starts the player when the Pi user session starts.
+
 ## Hear a closer preview on your computer
 
 Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`, then open the WAV in your usual audio player. The renderer follows the sketch's 32 kHz sample rate, wavetable oscillator shapes, note envelopes, drone swell, and scene randomization. Add `--seed 7` to render a repeatable scene, or `--seconds 60` to change the duration. This renders the sketch's digital signal, while your computer's sound hardware still determines the final playback tone and volume. It does not verify the Pico upload or Audio Pack.

@@ -1,0 +1,16 @@
+[Unit]
+Description=Pocket Drone on the Pirate Audio PIM483
+Wants=pipewire.service wireplumber.service
+After=pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/PocketDrone-native
+Environment=JACK_NO_START_SERVER=1
+Environment=LD_LIBRARY_PATH=%h/.local/lib/pocket-drone/pipewire-jack/usr/lib/aarch64-linux-gnu/pipewire-0.3/jack
+ExecStart=/usr/bin/python3 %h/PocketDrone-native/pi5/pim483_player.py --node %h/.local/lib/pocket-drone/node/bin/node
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
