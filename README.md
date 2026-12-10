@@ -2,7 +2,7 @@
 
 A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap the button for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter. The drone uses three quiet tones with independently timed swells, varied chord voicings, and waveforms softened with sine tones. Faster tempos favor shorter swells.
 
-The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each scene generates three to five motifs, each two to four bars long, with a rest in the lead and a short cadence before the next motif. The bass follows the same pitches in a lower register, using its own rhythm. Each motif has its own drum pattern. The song brings back its opening theme and reshuffles its middle sections after each full pass. The web preview displays the tonic, scale, and time signature. Each press on the Pico fades out before starting a new song.
+The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each scene generates three to five motifs, each two to four bars long, with a rest in the lead and a short cadence before the next motif. The bass follows the same pitches in a lower register, using its own rhythm. Each motif has its own drum pattern. The song brings back its opening theme and reshuffles its middle sections after each full pass. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Press the Pico button to start a new song sooner.
 
 ## Assemble
 
@@ -22,6 +22,8 @@ The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word 
 ## Web preview
 
 Open `public/index.html` in your browser. For Laravel Forge, use an HTML site with `/public` as the web directory.
+
+The browser adds a quiet synthesized voice that sings generated words and short lyrics in the song's scale. A new song brings a new landscape, with a roughly 42-second dissolve for automatic changes and a short dissolve when you click Randomize. The playback controls show the current tonic, scale, tempo, and meter.
 
 ## Hear a closer preview on your computer
 

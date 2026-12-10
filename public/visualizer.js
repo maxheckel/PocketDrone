@@ -1,8 +1,14 @@
 function captureWordReflection(caption, canvas, color, position, horizon) {
+  const text = caption.firstElementChild;
+  const rise = text.style.transform;
+  text.style.transform = '';
   caption.style.transform = '';
   const label = caption.getBoundingClientRect();
   const display = canvas.getBoundingClientRect();
-  if (!label.width || !display.width || !display.height) return null;
+  if (!label.width || !display.width || !display.height || !text.firstChild) {
+    text.style.transform = rise;
+    return null;
+  }
   const style = getComputedStyle(caption);
   const scaleX = canvas.width / display.width;
   const scaleY = canvas.height / display.height;
@@ -15,22 +21,27 @@ function captureWordReflection(caption, canvas, color, position, horizon) {
   const surfaceRoom = Math.max(0, lowestSurface - shoreline);
   const highestSurface = shoreline + Math.min(label.height * 0.45, surfaceRoom * 0.25);
   const offsetY = lowestSurface - label.bottom - Math.max(0, lowestSurface - highestSurface) * (1 - position.y);
-  caption.style.transform = `translate(${offsetX}px, ${offsetY}px)`;
-  const text = caption.textContent.toUpperCase();
-  const sprite = cityLayer(Math.ceil(label.width * scaleX), Math.max(1, Math.ceil(fontSize)));
+  const lines = text.getBoundingClientRect();
+  const sprite = cityLayer(Math.ceil(label.width * scaleX), Math.max(1, Math.ceil(lines.height * scaleY)));
   const ctx = sprite.getContext('2d');
   ctx.font = `${style.fontWeight} ${fontSize}px ${style.fontFamily}`;
-  const spacing = (parseFloat(style.letterSpacing) || 0) * scaleX;
-  const widths = Array.from(text, letter => ctx.measureText(letter).width);
-  let x = (sprite.width - widths.reduce((sum, width) => sum + width, 0) - spacing * (text.length - 1)) / 2;
-  ctx.fillStyle = color;
   ctx.textBaseline = 'middle';
-  for (const [index, letter] of Array.from(text).entries()) {
-    ctx.fillText(letter, x, sprite.height / 2);
-    x += widths[index] + spacing;
+  ctx.fillStyle = color;
+  const letters = text.firstChild;
+  const range = document.createRange();
+  for (let index = 0; index < letters.length; index++) {
+    const letter = letters.data[index];
+    if (letter === ' ') continue;
+    range.setStart(letters, index);
+    range.setEnd(letters, index + 1);
+    const box = range.getBoundingClientRect();
+    ctx.fillText(letter.toUpperCase(), (box.left - label.left) * scaleX,
+      (box.top + box.height * 0.5 - lines.top) * scaleY);
   }
+  text.style.transform = rise;
+  caption.style.transform = `translate(${offsetX}px, ${offsetY}px)`;
   return {
-    sprite,
+    sprite, color,
     x: Math.round((label.left + offsetX - display.left) * scaleX),
     y: Math.round((label.bottom + offsetY - display.top) * scaleY)
   };
@@ -68,18 +79,31 @@ function createSignalMonitor(audio, analyser) {
   const samples = new Float32Array(analyser.fftSize / 2);
   const frequencies = new Uint8Array(analyser.frequencyBinCount);
   const segments = Array.from({ length: 36 }, () => meter.appendChild(document.createElement('i')));
-  const city = createSignalCity();
+  const waterLevel = 0.62 + Math.random() * 0.043;
+  const songTransitionSeconds = 42;
+  const manualTransitionSeconds = 1.5;
+  const blendLayer = cityLayer(1, 1);
+  const blendContext = blendLayer.getContext('2d');
+  const interruptedLayer = cityLayer(1, 1);
+  const themeColors = {
+    '--acid': 'light', '--cyan': 'voice', '--ui-accent': 'neon', '--ink': 'ink', '--panel': 'shadow'
+  };
+  const paletteKeys = ['sky', ...Object.values(themeColors)];
+  let landscape = { city: createSignalCity(waterLevel), start: 0 };
+  let incoming;
+  let hasSong = false;
+  let renderedPalette = cityPalettes[0];
   const pointer = { x: 0, y: 0 };
   const camera = { x: 0, y: 0 };
   const energy = { bass: 0, middle: 0, treble: 0 };
-  let palette = cityPalettes[0];
+  let voiceColor = cityPalettes[0].voice;
+  let tint = cityPalettes[0].sky;
   let running = false;
   let frame = 0;
   let lastDraw = -Infinity;
   let lastMeterUpdate = -Infinity;
   let db = -60;
-  let sceneWipe;
-  let sceneStartedAt = 0;
+  let lastThemeUpdate = -Infinity;
   const pendingBeats = [];
   let spokenWord;
   let wordReflection;
@@ -93,24 +117,25 @@ function createSignalMonitor(audio, analyser) {
     return Math.cbrt(total / Math.max(1, end - start));
   }
 
-  function drawSceneWipe(width, height) {
-    if (!sceneWipe) return;
-    const { previous, start } = sceneWipe;
-    const progress = (performance.now() - start) / 560;
-    if (progress >= 1 || width !== previous.width || height !== previous.height) {
-      sceneWipe = null;
-      return;
+  function updateTheme(amount, drift) {
+    const from = incoming?.snapshot?.palette ?? landscape.city.settings.palette;
+    const to = incoming?.city.settings.palette ?? from;
+    renderedPalette = Object.fromEntries(paletteKeys.map(key => [key, interpolateColor(from[key], to[key], amount)]));
+    tint = interpolateColor(renderedPalette.sky, renderedPalette.neon, drift);
+    const root = document.documentElement.style;
+    for (const [property, key] of Object.entries(themeColors)) {
+      const color = interpolateColor(renderedPalette[key], tint, key === 'voice' ? 0.02 : 0.07);
+      root.setProperty(property, color);
+      if (key === 'voice') voiceColor = color;
     }
-    for (let y = 0; y < height; y += 5) {
-      const skew = Math.sin(y * 0.17) * width * 0.07 * Math.sin(progress * Math.PI);
-      const edge = Math.max(0, Math.min(width, Math.round(width * progress + skew)));
-      const rowHeight = Math.min(5, height - y);
-      if (edge < width) ctx.drawImage(previous, edge, y, width - edge, rowHeight, edge, y, width - edge, rowHeight);
-      if (edge > 0 && edge < width) {
-        ctx.fillStyle = palette.light + '86';
-        ctx.fillRect(edge - 1, y, 1, rowHeight);
-      }
-    }
+  }
+
+  function captureLandscape(settings) {
+    // Start the new fade from the last visible frame, even mid-dissolve.
+    interruptedLayer.width = canvas.width;
+    interruptedLayer.height = canvas.height;
+    interruptedLayer.getContext('2d').drawImage(canvas, 0, 0);
+    return { settings, palette: renderedPalette };
   }
 
   function updateWord(now) {
@@ -127,8 +152,17 @@ function createSignalMonitor(audio, analyser) {
     if (captionText.textContent !== text) captionText.textContent = text;
     captionText.style.transform = `translateY(${(1 - elevation) * 100}%)`;
     if (wordReflection === undefined) {
-      const horizon = city.waterline(canvas.width, canvas.height);
-      wordReflection = captureWordReflection(caption, canvas, palette.voice, spokenWord.position, horizon);
+      const horizon = Math.round(canvas.height * waterLevel);
+      wordReflection = captureWordReflection(caption, canvas, voiceColor, spokenWord.position, horizon);
+    }
+    if (wordReflection && wordReflection.color !== voiceColor) {
+      const { sprite } = wordReflection;
+      const spriteContext = sprite.getContext('2d');
+      spriteContext.globalCompositeOperation = 'source-in';
+      spriteContext.fillStyle = voiceColor;
+      spriteContext.fillRect(0, 0, sprite.width, sprite.height);
+      spriteContext.globalCompositeOperation = 'source-over';
+      wordReflection.color = voiceColor;
     }
     return wordReflection && { ...wordReflection, elevation };
   }
@@ -144,6 +178,22 @@ function createSignalMonitor(audio, analyser) {
       wordReflection = undefined;
     }
     const now = audio.currentTime;
+    const still = reducedMotion.matches;
+    const animated = running && !still;
+    if (incoming && (still || now - incoming.start >= incoming.duration)) {
+      landscape = { city: incoming.city, start: incoming.start };
+      incoming = undefined;
+      canvas.setAttribute('aria-label', landscape.city.description);
+      lastThemeUpdate = -Infinity;
+    }
+    const progress = incoming ? Math.max(0, (now - incoming.start) / incoming.duration) : 0;
+    const blend = progress * progress * (3 - 2 * progress);
+    if (incoming) incoming.blend = blend;
+    if (now - lastThemeUpdate >= 0.16) {
+      const drift = still ? 0.5 : 0.5 + 0.5 * Math.sin(now * 0.05);
+      updateTheme(blend, drift);
+      lastThemeUpdate = now;
+    }
     const reflection = updateWord(now);
 
     if (running) {
@@ -151,21 +201,41 @@ function createSignalMonitor(audio, analyser) {
       analyser.getByteFrequencyData(frequencies);
     }
     const follow = running ? 0.18 : 1;
-    camera.x += ((reducedMotion.matches ? 0 : pointer.x) - camera.x) * follow;
-    camera.y += ((reducedMotion.matches ? 0 : pointer.y) - camera.y) * follow;
+    camera.x += ((still ? 0 : pointer.x) - camera.x) * follow;
+    camera.y += ((still ? 0 : pointer.y) - camera.y) * follow;
     energy.bass += ((running ? bandPower(35, 145) : 0) - energy.bass) * 0.35;
     energy.middle += ((running ? bandPower(160, 1400) : 0) - energy.middle) * 0.3;
     energy.treble += ((running ? bandPower(2100, 10500) : 0) - energy.treble) * 0.4;
-    const animated = running && !reducedMotion.matches;
-    const sceneTime = reducedMotion.matches ? 0 : now - sceneStartedAt;
     while (pendingBeats.length && pendingBeats[0].when <= now) {
       const beat = pendingBeats.shift();
-      if (animated && beat.when >= sceneStartedAt && now - beat.when <= 0.25) {
-        city.beat(beat.when - sceneStartedAt, beat.pulse, beat.hasKick, beat.hasSnare);
+      if (!animated || now - beat.when > 0.25) continue;
+      for (const view of [landscape, incoming]) {
+        if (view && beat.when >= view.start) {
+          view.city.beat(beat.when - view.start, beat.pulse, beat.hasKick, beat.hasSnare);
+        }
       }
     }
-    city.draw(ctx, width, height, sceneTime, energy, camera, reflection);
-    drawSceneWipe(width, height);
+    const snapshot = incoming?.snapshot;
+    if (snapshot) ctx.drawImage(interruptedLayer, 0, 0, width, height);
+    else landscape.city.draw(ctx, width, height, still ? 0 : Math.max(0, now - landscape.start), energy, camera, reflection);
+    if (incoming) {
+      if (blendLayer.width !== width || blendLayer.height !== height) {
+        blendLayer.width = width;
+        blendLayer.height = height;
+      }
+      incoming.city.draw(blendContext, width, height, Math.max(0, now - incoming.start), energy, camera, reflection);
+      ctx.globalAlpha = blend;
+      ctx.drawImage(blendLayer, 0, 0);
+      ctx.globalAlpha = 1;
+    }
+    if (!still) {
+      ctx.globalCompositeOperation = 'soft-light';
+      ctx.globalAlpha = 0.11 * (snapshot ? blend : 1);
+      ctx.fillStyle = tint;
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+    }
   }
 
   display.addEventListener('pointermove', event => {
@@ -213,7 +283,7 @@ function createSignalMonitor(audio, analyser) {
     draw();
   });
   resize.observe(canvas);
-  canvas.setAttribute('aria-label', city.description);
+  canvas.setAttribute('aria-label', landscape.city.description);
 
   return {
     queueBeat(when, pulse, hasKick, hasSnare) {
@@ -241,23 +311,32 @@ function createSignalMonitor(audio, analyser) {
         draw();
       });
     },
-    setScene(scene) {
-      if (running && !reducedMotion.matches) {
-        const previous = cityLayer(canvas.width, canvas.height);
-        previous.getContext('2d').drawImage(canvas, 0, 0);
-        sceneWipe = { previous, start: performance.now() };
+    setScene(scene, start, manual) {
+      const first = !hasSong;
+      hasSong = true;
+      let previous = incoming && incoming.blend >= 0.5
+        ? incoming.city.settings
+        : incoming?.snapshot?.settings ?? landscape.city.settings;
+      if (first) {
+        previous = { ...previous, terrainIndex: -1, palette: {}, scrollDirection: Math.random() < 0.5 ? -1 : 1 };
       }
-      palette = city.setScene(scene);
-      sceneStartedAt = audio.currentTime;
+      const city = createSignalCity(waterLevel);
+      city.setScene(scene, previous);
+      if (first || reducedMotion.matches) {
+        landscape = { city, start };
+        incoming = undefined;
+        canvas.setAttribute('aria-label', city.description);
+      } else {
+        const snapshot = incoming ? captureLandscape(previous) : undefined;
+        incoming = { city, start, snapshot, duration: manual ? manualTransitionSeconds : songTransitionSeconds, blend: 0 };
+      }
+      lastThemeUpdate = -Infinity;
       pendingBeats.length = 0;
-      wordReflection = undefined;
-      canvas.setAttribute('aria-label', city.description);
       draw();
     },
     setPlaying(playing) {
       if (running === playing) return;
       running = playing;
-      if (!playing) sceneWipe = null;
       cancelAnimationFrame(frame);
       draw();
       updateMeter();

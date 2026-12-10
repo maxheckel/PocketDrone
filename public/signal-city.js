@@ -69,6 +69,14 @@ function terrainRandom(seed, index) {
   return cityRandom(seed ^ mixed ^ (mixed >>> 16));
 }
 
+function interpolateColor(from, to, amount) {
+  return '#' + [1, 3, 5].map(index => {
+    const a = parseInt(from.slice(index, index + 2), 16);
+    const b = parseInt(to.slice(index, index + 2), 16);
+    return Math.round(a + (b - a) * amount).toString(16).padStart(2, '0');
+  }).join('');
+}
+
 function cityLayer(width, height) {
   const layer = document.createElement('canvas');
   layer.width = width;
@@ -250,8 +258,8 @@ function drawReflectedStars(ctx, view, palette, time, bass, farShift, nearShift,
   ctx.drawImage(starReflection, 0, horizon);
 }
 
-function createSignalCity() {
-  const terrains = ['city waterfront', 'forest lake', 'rural river'];
+function createSignalCity(waterLevel) {
+  const terrains = ['city waterfront', 'forest lake', 'rural river', 'mountain lake'];
   let palette = cityPalettes[0];
   let seed = 64421;
   let terrainIndex = 0;
@@ -270,7 +278,7 @@ function createSignalCity() {
   function rebuild(width, height) {
     const random = cityRandom(seed);
     const weather = landscapeWeather[weatherIndex];
-    const horizon = Math.round(height * (0.62 + random() * 0.043));
+    const horizon = Math.round(height * waterLevel);
     const sunX = Math.round(width * (0.285 + sunSlot * 0.215 + (random() - 0.5) * 0.045));
     const radiusScale = night ? 0.54 : palette.daylight ? 0.58 : 1;
     const radius = Math.max(1, Math.round(Math.min(width * 0.238, height * (0.19 + random() * 0.072)) * radiusScale));
@@ -572,19 +580,23 @@ function createSignalCity() {
       const timeOfDay = palette.daylight ? 'in daylight' : night ? 'at night' : 'at dusk';
       return `Audio-reactive pixel-art ${terrains[terrainIndex]} ${timeOfDay} with ${landscapeWeather[weatherIndex].description}`;
     },
-    setScene(scene) {
+    get settings() {
+      return { palette, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, scrollDirection };
+    },
+    setScene(scene, previous) {
       const pitchClass = scene.tonic % 12;
       const shapeCode = ['sine', 'triangle', 'sawtooth', 'square'].indexOf(scene.leadShape);
-      const alternatives = cityPalettes.filter(candidate => candidate.family !== palette.family);
+      const alternatives = cityPalettes.filter(candidate => candidate.family !== previous.palette.family);
       const colorRoll = Math.floor(Math.random() * alternatives.length);
       palette = alternatives[(pitchClass + shapeCode + colorRoll) % alternatives.length];
-      terrainIndex = (terrainIndex + 1 + Math.floor(Math.random() * (terrains.length - 1))) % terrains.length;
+      terrainIndex = (previous.terrainIndex + 1 + Math.floor(Math.random() * (terrains.length - 1))) % terrains.length;
       weatherIndex = palette.daylight
         ? 0
-        : (weatherIndex + 1 + Math.floor(Math.random() * (landscapeWeather.length - 1))) % landscapeWeather.length;
-      sunSlot = (sunSlot + 1 + Math.floor(Math.random() * 2)) % 3;
-      sunHeightSlot = (sunHeightSlot + 1 + Math.floor(Math.random() * 2)) % 3;
-      scrollDirection = Math.random() < 0.5 ? -1 : 1;
+        : (previous.weatherIndex + 1 + Math.floor(Math.random() * (landscapeWeather.length - 1))) %
+          landscapeWeather.length;
+      sunSlot = (previous.sunSlot + 1 + Math.floor(Math.random() * 2)) % 3;
+      sunHeightSlot = (previous.sunHeightSlot + 1 + Math.floor(Math.random() * 2)) % 3;
+      scrollDirection = previous.scrollDirection;
       night = !palette.daylight && Math.random() < 0.48;
       tempo = scene.bpm;
       seed = (scene.bpm << 20) ^ (scene.tonic << 12) ^ Math.floor(Math.random() * 0xffffffff);
@@ -593,13 +605,6 @@ function createSignalCity() {
       fishJumps = createFishJumps(seed ^ 0x343fd);
       lastBeat = -Infinity;
       lastKick = -Infinity;
-      const style = document.documentElement.style;
-      style.setProperty('--acid', palette.light);
-      style.setProperty('--cyan', palette.voice);
-      style.setProperty('--ui-accent', palette.neon);
-      style.setProperty('--ink', palette.ink);
-      style.setProperty('--panel', palette.shadow);
-      return palette;
     }
   };
 }

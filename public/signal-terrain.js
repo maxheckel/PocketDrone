@@ -142,6 +142,101 @@ function paintCountryside(ctx, width, horizon, palette, seed, origin) {
   return windows;
 }
 
+function paintMountains(ctx, width, horizon, palette, seed, foreground, origin) {
+  if (foreground) {
+    const foothills = {
+      ...palette,
+      shadow: interpolateColor(palette.shadow, '#17272d', 0.35),
+      building: interpolateColor(palette.building, '#23383c', 0.38)
+    };
+    const phase = (seed >>> 16) / 1000;
+    const bankHeight = worldX => horizon * (0.072 + 0.037 * Math.sin(worldX * 0.026 + phase) +
+      0.034 * Math.sin(worldX * 0.053 - phase) + 0.018 * Math.cos(worldX * 0.087));
+    ctx.fillStyle = foothills.building;
+    for (let x = 0; x < width; x++) {
+      const rise = Math.max(3, Math.round(bankHeight(origin + x)));
+      ctx.fillRect(x, horizon - rise, 1, rise + 2);
+    }
+    for (let i = Math.floor((origin - 12) / 7); i < (origin + width + 12) / 7; i++) {
+      const random = terrainRandom(seed, i);
+      const worldX = i * 7 + Math.floor(random() * 6);
+      const local = Math.sin(worldX * 0.041 + phase) * 0.5 + 0.5;
+      if (random() > 0.22 + local * 0.58) continue;
+      const base = horizon - Math.max(2, Math.round(bankHeight(worldX) * (0.15 + random() * 0.65)));
+      const height = Math.max(5, Math.round(horizon * (0.021 + random() * 0.044)));
+      paintPine(ctx, worldX - origin, base, height, foothills);
+    }
+    return;
+  }
+
+  const spacing = 138;
+  const peaks = [];
+  for (let i = Math.floor(origin / spacing) - 2; i <= Math.ceil((origin + width) / spacing) + 1; i++) {
+    const random = terrainRandom(seed, i);
+    const center = i * spacing + (random() - 0.5) * 78;
+    const rise = horizon * (0.26 + random() * 0.4);
+    const left = 65 + random() * 99;
+    const right = 65 + random() * 99;
+    const phase = random() * 15;
+    const lean = (random() - 0.5) * 0.8;
+    peaks.push({ center, rise, left, right, phase, lean });
+    peaks.push({ center: center + (random() - 0.5) * 112, rise: rise * (0.60 + random() * 0.37),
+      left: left * 0.72, right: right * 0.7, phase: phase + 9, lean: -lean });
+  }
+
+  const rock = interpolateColor(palette.far, '#50617a', 0.42);
+  const shadow = interpolateColor(palette.building, '#24354e', 0.54);
+  const face = interpolateColor(rock, '#9eafba', 0.25);
+  const snow = interpolateColor(palette.light, '#d9e8f3', 0.61);
+  const shadedSnow = interpolateColor(snow, shadow, 0.48);
+  const ridgeLight = interpolateColor(rock, snow, 0.22);
+  const baseHaze = interpolateColor(shadow, palette.dusk, 0.42);
+  const colors = [shadow, rock, face, shadedSnow, snow, ridgeLight, baseHaze].map(color =>
+    [1, 3, 5].map(start => parseInt(color.slice(start, start + 2), 16)));
+  const sprite = ctx.createImageData(width, horizon + 2);
+  const snowline = horizon * 0.38;
+
+  for (let x = 0; x < width; x++) {
+    const worldX = origin + x;
+    let height = 0;
+    let peak = peaks[0];
+    for (const candidate of peaks) {
+      const delta = worldX - candidate.center;
+      const distance = Math.abs(delta) / (delta < 0 ? candidate.left : candidate.right);
+      if (distance >= 1) continue;
+      const ledges = 0.04 * Math.sin(delta * 0.28 + candidate.phase) + 0.062 * Math.cos(delta * 0.11);
+      const ridge = candidate.rise * (1 - distance) ** 1.55 * (1 + ledges);
+      if (ridge > height) {
+        peak = candidate;
+        height = ridge;
+      }
+    }
+    const top = Math.max(0, horizon - Math.round(height + horizon * 0.045));
+    const snowEdge = snowline + horizon * (0.023 * Math.sin(worldX * 0.2) + 0.028 * Math.sin(worldX * 0.083 + peak.phase));
+    for (let y = top; y < sprite.height; y++) {
+      const depth = y - top;
+      const ridge = worldX - peak.center - (y - horizon + peak.rise) * peak.lean;
+      const fold = Math.sin((ridge + depth * 0.52) * 0.16 + peak.phase);
+      const seam = Math.cos(y * 0.31 + worldX * 0.13 + peak.phase);
+      let index = ridge + fold * 10 > 0 ? 0 : fold > 0.32 ? 2 : 1;
+      if (horizon - y > snowEdge && (depth < 3 || fold > -0.43 || seam > -0.46)) {
+        index = index === 0 ? 3 : 4;
+      } else if (seam > 0.82 && fold > 0.15 && depth < horizon * 0.34) {
+        index = 5;
+      } else if (horizon - y < horizon * 0.11 && fold > -0.3) {
+        index = 6;
+      }
+      const offset = (y * width + x) * 4;
+      const [red, green, blue] = colors[index];
+      sprite.data[offset] = red;
+      sprite.data[offset + 1] = green;
+      sprite.data[offset + 2] = blue;
+      sprite.data[offset + 3] = 255;
+    }
+  }
+  ctx.putImageData(sprite, 0, 0);
+}
+
 function createTerrainStrip(horizon, palette, seed, terrainIndex, foreground) {
   const chunkWidth = 192;
   const cache = new Map();
@@ -162,6 +257,8 @@ function createTerrainStrip(horizon, palette, seed, terrainIndex, foreground) {
         let windows = [];
         if (terrainIndex === 0) {
           windows = paintCityBuildings(ctx, chunkWidth, horizon, palette, seed, foreground, origin);
+        } else if (terrainIndex === 3) {
+          paintMountains(ctx, chunkWidth, horizon, palette, seed, foreground, origin);
         } else if (!foreground) {
           paintRidges(ctx, chunkWidth, horizon, palette, seed, terrainIndex === 1, origin);
         } else if (terrainIndex === 1) {

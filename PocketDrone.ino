@@ -20,6 +20,7 @@ struct Osc {
 };
 Osc droneTones[3], droneSwells[3], kickDrum, snareA, snareB, hatA, hatB, hatC;
 uint32_t beat, beatRemaining = 0;
+uint32_t framesUntilSongChange;
 uint32_t kickEnvelope = 0, snareEnvelope = 0, hatEnvelope = 0;
 uint32_t kickLength, snareLength;
 struct TimeSignature {
@@ -334,6 +335,12 @@ void newScene() {
   lead.reset(tonic, random(4));
   bass.reset(30 + (tonic - 30) % 12, random(2));
   randomizeSong();
+  uint32_t firstPassSteps = 0;
+  for (int i = 0; i < sectionCount; ++i) firstPassSteps += motifs[sections[i].motif].length;
+  const uint32_t framesPerBar = stepsPerBar * (beat / 2);
+  const uint32_t earliestBar = max(firstPassSteps / stepsPerBar, (300 * rate + framesPerBar - 1) / framesPerBar);
+  const uint32_t latestBar = 900 * rate / framesPerBar;
+  framesUntilSongChange = random(earliestBar, latestBar + 1) * framesPerBar;
   beatRemaining = 0;
 }
 
@@ -374,15 +381,24 @@ void setup() {
 void loop() {
   static int gain = 0;
   static uint8_t gainDivider = 0;
+  static uint8_t fadeInterval = 32;
   static bool changing = false;
-  if (pressed()) changing = true;
+  if (pressed()) {
+    fadeInterval = 32;
+    changing = true;
+  }
   for (int i = 0; i < 64; i++) {
-    if (++gainDivider >= 32) {
+    if (++gainDivider >= fadeInterval) {
       gainDivider = 0;
       if (changing && --gain <= 0) { gain = 0; newScene(); changing = false; }
       else if (!changing && gain < 2048) ++gain;
     }
+    if (framesUntilSongChange) --framesUntilSongChange;
     if (!beatRemaining) {
+      if (!changing && !framesUntilSongChange && sectionStep % stepsPerBar == 0) {
+        fadeInterval = 56;
+        changing = true;
+      }
       playSongStep();
       beatRemaining = beat / 2;
     }

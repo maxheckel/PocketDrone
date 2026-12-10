@@ -144,6 +144,45 @@ const wordBank = [
   { word: 'awakening', phonemes: ['schwa', 'w', 'ay', 'k', 'schwa', 'n', 'ih', 'ng'], stressedVowel: 2 },
   { word: 'freedom', phonemes: ['f', 'r', 'ee', 'd', 'schwa', 'm'], stressedVowel: 2 }
 ];
+const sentenceWords = new Map([
+  ...wordBank.map(entry => [entry.word, entry]),
+  ['the', { word: 'the', phonemes: ['dh', 'schwa'], light: true }],
+  ['with', { word: 'with', phonemes: ['w', 'ih', 'th'], light: true }],
+  ['past', { word: 'past', phonemes: ['p', 'ae', 's', 't'], light: true }],
+  ['follow', { word: 'follow', phonemes: ['f', 'ah', 'l', 'oh'], stressedVowel: 1 }],
+  ['seek', { word: 'seek', phonemes: ['s', 'ee', 'k'] }],
+  ['hear', { word: 'hear', phonemes: ['h', 'ee', 'r'] }],
+  ['hold', { word: 'hold', phonemes: ['h', 'oh', 'l', 'd'] }],
+  ['here', { word: 'here', phonemes: ['h', 'ee', 'r'] }],
+  ['again', { word: 'again', phonemes: ['schwa', 'g', 'eh', 'n'], stressedVowel: 2 }],
+  ['slowly', { word: 'slowly', phonemes: ['s', 'l', 'oh', 'l', 'ee'], stressedVowel: 2 }],
+  ['softly', { word: 'softly', phonemes: ['s', 'ah', 'f', 't', 'l', 'ee'], stressedVowel: 1 }],
+  ['drifts', { word: 'drifts', phonemes: ['d', 'r', 'ih', 'f', 't', 's'] }],
+  ['rises', { word: 'rises', phonemes: ['r', 'eye', 'z', 'ih', 'z'], stressedVowel: 1 }],
+  ['falls', { word: 'falls', phonemes: ['f', 'ah', 'l', 'z'] }],
+  ['stays', { word: 'stays', phonemes: ['s', 't', 'ay', 'z'] }],
+  ['returns', { word: 'returns', phonemes: ['r', 'ih', 't', 'er', 'n', 'z'], stressedVowel: 3 }],
+  ['glows', { word: 'glows', phonemes: ['g', 'l', 'oh', 'z'] }]
+]);
+
+function randomLyric() {
+  const pick = list => list[Math.floor(Math.random() * list.length)];
+  if (Math.random() < 0.16) return [pick(wordBank)];
+  const subject = pick(['mist', 'rain', 'snow', 'dawn', 'twilight', 'starlight', 'moonlight', 'silence', 'time']);
+  const object = pick(['horizon', 'tide', 'stream', 'lake', 'night', 'sky', 'moon', 'shore', 'shadow', 'dream']);
+  const verb = pick(['drifts', 'rises', 'falls', 'stays', 'returns', 'glows']);
+  const action = pick(['follow', 'remember', 'seek', 'hear', 'hold', 'trust']);
+  const manner = pick(['softly', 'slowly', 'here', 'again']);
+  const words = pick([
+    [subject, verb],
+    [action, 'the', object],
+    ['the', subject, verb, manner],
+    ['the', subject === 'time' ? object : subject, verb, 'with', 'time'],
+    ['the', subject, verb, 'past', 'the', object]
+  ]);
+  return words.map(word => sentenceWords.get(word));
+}
+
 const vowelFormants = {
   ee: [300, 2200, 3000], ih: [400, 1900, 2600], eh: [530, 1750, 2500],
   ae: [700, 1500, 2500], uh: [600, 1200, 2400], er: [450, 1250, 1550],
@@ -290,20 +329,16 @@ function randomScene(previous, nextBeatAt) {
 
 function frequency(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
 
-function wordPitches(tonic, scale) {
-  // Keep three anchors in the speaking octave from A2 through G-sharp 3.
-  const lowest = 45;
-  const support = supportTone(scale);
-  const color = scale.notes.find(note => note === 3 || note === 4) ??
-    scale.notes.find(note => note > support && note !== 6) ??
-    scale.notes.find(note => note !== 0 && note !== support);
-  const chord = [0, color, support]
-    .map(interval => lowest + (tonic + interval + 12 - lowest) % 12);
-  const pick = Math.random();
-  const anchor = chord[pick < 0.6 ? 0 : pick < 0.8 ? 1 : 2];
-  const [low, middle, high] = [...chord].sort((a, b) => a - b);
-  const accent = anchor === middle ? (Math.random() < 0.5 ? low : high) : middle;
-  return { pitch: frequency(anchor), stressedPitch: frequency(accent) };
+function lyricPitches(scene, count) {
+  const { tonic, scale, song } = scene;
+  const notes = song.sections[song.section].motif.lead.filter(Boolean);
+  const start = Math.floor(Math.random() * notes.length);
+  const root = 45 + (tonic + 12 - 45) % 12;
+  return Array.from({ length: count }, (_, index) => {
+    const degree = count > 1 && index === count - 1 ? 0 : notes[(start + index * 2) % notes.length].degree;
+    const note = root + scale.notes[degree];
+    return frequency(note > 60 ? note - 12 : note);
+  });
 }
 
 function randomDrumSet() {
@@ -349,59 +384,77 @@ function createSynth(audio, mixOutput, monitor) {
   const drumOutput = audio.createGain();
   drumOutput.gain.value = 0.72;
   drumOutput.connect(mixOutput);
-  let activeWord;
   let noiseBuffer;
 
-  function speakWord(scene, when, beatLength) {
-    const entry = wordBank[Math.floor(Math.random() * wordBank.length)];
-    const wordGain = audio.createGain();
-    activeWord = wordGain;
-    wordGain.gain.value = 0.29;
-    wordGain.connect(mixOutput);
+  function singLyric(scene, when, beatLength) {
+    const words = randomLyric();
+    const pitches = lyricPitches(scene, words.length);
+    const sounds = words.flatMap((entry, wordIndex) => {
+      const stress = entry.light ? -1 : entry.stressedVowel ?? entry.phonemes.findIndex(phoneme => vowelFormants[phoneme]);
+      const phonemes = entry.phonemes.map((phoneme, index) => ({
+        phoneme, index, stressed: stress === index, light: entry.light, closing: wordIndex === words.length - 1,
+        pitch: pitches[wordIndex], previousPitch: pitches[wordIndex - 1]
+      }));
+      return wordIndex ? [{}, ...phonemes] : phonemes;
+    });
+    const lyricGain = audio.createGain();
+    lyricGain.gain.value = 0.27;
+    lyricGain.connect(mixOutput);
     const voicePresence = audio.createBiquadFilter();
     voicePresence.type = 'peaking';
     voicePresence.frequency.value = 1700;
     voicePresence.Q.value = 1;
     voicePresence.gain.value = 2.5;
-    voicePresence.connect(wordGain);
-    // Eight subdivisions per quarter note give short consonants their own slot.
-    const stepsPerBeat = 8;
-    const stepLength = beatLength / stepsPerBeat;
+    voicePresence.connect(lyricGain);
+    // Hold the important vowels while keeping the consonants on the beat grid.
+    const stepsPerBeat = words.length >= 4 ? 12 : 8;
+    const stepLength = beatLength * (scene.bpm >= 168 ? 2 : 1) / stepsPerBeat;
     let elapsedSteps = 0;
-    const { pitch, stressedPitch } = wordPitches(scene.tonic, scene.scale);
-    const pitchAccent = entry.stressedVowel ?? entry.phonemes.findIndex(phoneme => vowelFormants[phoneme]);
-    for (const [index, phoneme] of entry.phonemes.entries()) {
+    for (const [soundIndex, { phoneme, index, stressed, light, closing, pitch, previousPitch }] of sounds.entries()) {
+      if (!phoneme) {
+        elapsedSteps += 2;
+        continue;
+      }
       const vowel = vowelFormants[phoneme];
       const formants = vowel || consonantFormants[phoneme];
       const breath = phoneme === 'h';
-      const buzz = phoneme === 'z';
-      const fricative = ['f', 's', 'sh', 'th', 'z'].includes(phoneme);
+      const buzz = phoneme === 'z' || phoneme === 'dh';
+      const fricative = ['f', 's', 'sh', 'th', 'dh', 'z'].includes(phoneme);
       const stopFrequency = stopFrequencies[phoneme];
-      let phonemeSteps = stopFrequency ? 1 : breath ? 2 : 3;
-      if (vowel) {
-        phonemeSteps = entry.stressedVowel === undefined ? 4 : entry.stressedVowel === index ? 5 : 3;
-      }
+      const phonemeSteps = vowel ? (stressed ? (closing ? 12 : 8) : light ? 2 : 4) : (stopFrequency ? 1 : breath ? 2 : 3);
       const at = when + elapsedSteps * stepLength;
       const duration = phonemeSteps * stepLength;
       elapsedSteps += phonemeSteps;
 
       const source = audio.createOscillator();
       const envelope = audio.createGain();
-      const nextVowel = vowelFormants[entry.phonemes[index + 1]];
+      const nextVowel = vowelFormants[sounds[soundIndex + 1]?.phoneme];
       source.type = formants ? 'sawtooth' : breath ? 'triangle' : 'square';
       let consonantFrequency = stopFrequency || 1600;
       if (breath) consonantFrequency = 530;
-      if (fricative) consonantFrequency = (buzz ? 3100 : 4200) + Math.random() * 1000;
-      source.frequency.value = formants ? (index === pitchAccent ? stressedPitch : pitch) : consonantFrequency;
+      if (fricative) consonantFrequency = (phoneme === 'dh' ? 1900 : buzz ? 3100 : 4200) + Math.random() * 650;
+      source.frequency.value = formants ? pitch : consonantFrequency;
       let peak = vowel ? 0.32 : formants ? 0.23 : fricative ? 0.14 : 0.13;
       if (breath) peak = 0.035;
       if (buzz) peak = 0.1;
-      if (index === entry.stressedVowel) peak = 0.36;
+      if (stressed) peak = 0.35;
+      if (light) peak *= 0.67;
       const onsetAt = at + (stopFrequency && index > 0 ? duration * 0.3 : 0);
       const endAt = at + duration;
+      if (vowel && stressed) {
+        const curve = Float32Array.from({ length: 40 }, (_, sample) => {
+          const progress = sample / 39;
+          const time = progress * duration;
+          const glide = Math.max(0, 1 - time / Math.min(0.09, duration * 0.33)) ** 2;
+          const center = pitch + ((previousPitch ?? pitch * 0.986) - pitch) * glide;
+          const vibrato = Math.min(1, Math.max(0, (time - 0.045) / 0.1)) * Math.sin(time * 5.2 * Math.PI * 2);
+          return center * (1 + 0.012 * vibrato);
+        });
+        source.frequency.setValueCurveAtTime(curve, at, duration);
+      }
       envelope.gain.setValueAtTime(0, onsetAt);
-      envelope.gain.linearRampToValueAtTime(peak, onsetAt + Math.min(0.014, duration * 0.1));
-      envelope.gain.linearRampToValueAtTime(peak * 0.72, endAt - Math.min(0.022, duration * 0.25));
+      envelope.gain.linearRampToValueAtTime(peak, onsetAt + Math.min(stressed ? 0.035 : 0.014, duration * 0.15));
+      envelope.gain.linearRampToValueAtTime(peak * 0.72, endAt - Math.min(stressed ? 0.05 : 0.022, duration * 0.25));
       envelope.gain.linearRampToValueAtTime(0, endAt);
       if (formants) {
         formants.forEach((center, band) => {
@@ -455,21 +508,12 @@ function createSynth(audio, mixOutput, monitor) {
       envelope.connect(voicePresence);
       source.start(onsetAt);
       source.stop(endAt);
-      if (index === entry.phonemes.length - 1) {
-        source.onended = () => {
-          wordGain.disconnect();
-          if (activeWord === wordGain) activeWord = undefined;
-        };
-      }
+      if (soundIndex === sounds.length - 1) source.onended = () => lyricGain.disconnect();
     }
-    monitor.setWord(entry.word, when, when + elapsedSteps * stepLength);
-    return Math.ceil(elapsedSteps / stepsPerBeat) + 1;
-  }
-
-  function stopWord() {
-    activeWord?.disconnect();
-    activeWord = undefined;
-    monitor.setWord('');
+    const text = words.map(({ word }) => word).join(' ');
+    const duration = elapsedSteps * stepLength;
+    monitor.setWord(text, when, when + duration);
+    return duration;
   }
 
   function startDrone(scene, now) {
@@ -507,9 +551,12 @@ function createSynth(audio, mixOutput, monitor) {
     return { output, sources: layers.flat() };
   }
 
-  function fadeDrone(bank, now, fadeTime) {
+  function fadeDrone(bank, now, fadeTime, onEnded) {
     bank.output.gain.setTargetAtTime(0, now, fadeTime);
-    bank.sources[0].onended = () => bank.output.disconnect();
+    bank.sources[0].onended = () => {
+      bank.output.disconnect();
+      onEnded?.();
+    };
     for (const source of bank.sources) source.stop(now + 6 * fadeTime);
   }
 
@@ -629,7 +676,7 @@ function createSynth(audio, mixOutput, monitor) {
     }
   }
 
-  function schedule(scene, endAt) {
+  function schedule(scene, endAt, sing = true) {
     const now = audio.currentTime;
     const { song, scale, stepsPerBar } = scene;
     const beatLength = 60 / scene.bpm;
@@ -638,10 +685,10 @@ function createSynth(audio, mixOutput, monitor) {
       const position = song.step % stepsPerBar;
       const pulse = scene.meter.pulses.includes(position);
       playBeat(scene, section, scene.nextBeatAt, position, beatLength, pulse);
-      if (pulse && scene.nextBeatAt + 0.000001 >= scene.nextWordAt) {
+      if (sing && pulse && scene.nextBeatAt + 0.000001 >= scene.nextWordAt) {
         const gapSeconds = 18 + Math.random() * 12;
-        const beatsWithRoomForWord = scene.nextBeatAt >= now ? speakWord(scene, scene.nextBeatAt, beatLength) : 0;
-        scene.nextWordAt = scene.nextBeatAt + Math.max(gapSeconds, beatsWithRoomForWord * beatLength);
+        const lyricDuration = scene.nextBeatAt >= now ? singLyric(scene, scene.nextBeatAt, beatLength) : 0;
+        scene.nextWordAt = scene.nextBeatAt + Math.max(gapSeconds, lyricDuration + 6.5);
       }
       if (++song.step === section.motif.length) {
         song.step = 0;
@@ -654,5 +701,5 @@ function createSynth(audio, mixOutput, monitor) {
     }
   }
 
-  return { startDrone, fadeDrone, stopWord, schedule };
+  return { startDrone, fadeDrone, schedule };
 }

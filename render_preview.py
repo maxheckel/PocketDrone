@@ -248,25 +248,14 @@ class Song:
         return kick, snare, hat, lead_event, bass_event
 
 
-def render(path, seconds, seed):
-    rng = random.Random(seed)
-    tables = [[] for _ in range(4)]
-    for index in range(1024):
-        phase = index / 1024
-        values = (
-            math.sin(phase * 2 * math.pi),
-            1 - 4 * abs(phase - 0.5),
-            2 * phase - 1,
-            1 if phase < 0.5 else -1,
-        )
-        for table, value in zip(tables, values):
-            table.append(round(32767 * value))
+def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
     kick, snare_a, snare_b, hat_a, hat_b, hat_c = (Oscillator(tables[0]) for _ in range(6))
 
     tonic = 36 + rng.randrange(12)
-    scale_name, scale = rng.choice(SCALES)
+    previous_scale, previous_meter = previous
+    scale_name, scale = rng.choice([entry for entry in SCALES if entry[0] != previous_scale])
     bpm = rng.randrange(48, 241)
-    meter = rng.choice(TIME_SIGNATURES)
+    meter = rng.choice([candidate for candidate in TIME_SIGNATURES if candidate != previous_meter])
     beat = RATE * 60 // bpm
     step_length = beat // 2
     tempo_bias = 1 + (bpm - 48) / 46
@@ -301,6 +290,83 @@ def render(path, seconds, seed):
     snare_length = min(RATE * 16 // 100, beat // 2)
     hat_length = RATE * 35 // 1000
     song = Song(rng, bpm, tonic, scale, meter, step_length)
+    first_pass_bars = sum(len(section.motif.lead) for section in song.sections) // song.steps_per_bar
+    frames_per_bar = song.steps_per_bar * step_length
+    first_change_bar = max(first_pass_bars, (300 * RATE + frames_per_bar - 1) // frames_per_bar)
+    change_at = start + rng.randint(first_change_bar, (900 * RATE) // frames_per_bar) * frames_per_bar
+    changing = False
+    fade_divider = 0
+    print(f"{start / RATE:.1f}s · {NOTE_NAMES[tonic % 12]} {scale_name}, {bpm} BPM, "
+          f"{meter.numerator}/{meter.denominator}, drone swells {swell_seconds}s, {len(song.motifs)} motifs")
+
+    for frame in range(start, end):
+        if frame == change_at:
+            changing = True
+            fade_interval = 56
+        fade_divider += 1
+        if fade_divider == fade_interval:
+            fade_divider = 0
+            if changing:
+                gain -= 1
+                if gain <= 0:
+                    return frame, (scale_name, meter), fade_interval
+            elif gain < 2048:
+                gain += 1
+        if not beat_remaining:
+            hit_kick, hit_snare, hit_hat, lead_event, bass_event = song.step()
+            if hit_kick:
+                kick_remaining = kick_length
+            if hit_snare:
+                snare_remaining = snare_length
+            if hit_hat:
+                hat_remaining = hat_length
+            if lead_event:
+                lead.trigger(*lead_event)
+            if bass_event:
+                bass.trigger(*bass_event)
+            beat_remaining = step_length
+
+        bed = 0
+        for tone, swell, level in drone:
+            breath = 48 + (32768 + swell.sample()) * 208 // 65536
+            bed += c_div(tone.sample() * breath * level, 256 * 1024)
+        drums = 0
+        if kick_remaining:
+            drums += c_div(c_div(kick.sample() * kick_remaining, kick_length), 5)
+            kick_remaining -= 1
+        if snare_remaining:
+            snare_mix = snare_a.sample() + snare_b.sample()
+            drums += c_div(c_div(snare_mix * snare_remaining, snare_length), 16)
+            snare_remaining -= 1
+        if hat_remaining:
+            hat_mix = hat_a.sample() + hat_b.sample() + hat_c.sample()
+            drums += c_div(c_div(hat_mix * hat_remaining, hat_length), 40)
+            hat_remaining -= 1
+        sample = bed + c_div(lead.sample(), 32) + c_div(bass.sample(), 18) + c_div(drums * 72, 100)
+        sample = c_div(sample * gain, 2048)
+        sample = max(-32768, min(32767, sample))
+        chunk.extend(struct.pack("<h", sample))
+        beat_remaining -= 1
+
+        if len(chunk) >= 16_384:
+            output.writeframesraw(chunk)
+            chunk.clear()
+    return end, (scale_name, meter), fade_interval
+
+
+def render(path, seconds, seed):
+    rng = random.Random(seed)
+    tables = [[] for _ in range(4)]
+    for index in range(1024):
+        phase = index / 1024
+        values = (
+            math.sin(phase * 2 * math.pi),
+            1 - 4 * abs(phase - 0.5),
+            2 * phase - 1,
+            1 if phase < 0.5 else -1,
+        )
+        for table, value in zip(tables, values):
+            table.append(round(32767 * value))
     sample_count = seconds * RATE
     with wave.open(path, "wb") as output:
         output.setnchannels(1)
@@ -308,61 +374,22 @@ def render(path, seconds, seed):
         output.setframerate(RATE)
         chunk = bytearray()
 
-        for frame in range(sample_count):
-            if gain < 2048 and frame % 32 == 31:
-                gain += 1
-            if not beat_remaining:
-                hit_kick, hit_snare, hit_hat, lead_event, bass_event = song.step()
-                if hit_kick:
-                    kick_remaining = kick_length
-                if hit_snare:
-                    snare_remaining = snare_length
-                if hit_hat:
-                    hat_remaining = hat_length
-                if lead_event:
-                    lead.trigger(*lead_event)
-                if bass_event:
-                    bass.trigger(*bass_event)
-                beat_remaining = step_length
-
-            bed = 0
-            for tone, swell, level in drone:
-                breath = 48 + (32768 + swell.sample()) * 208 // 65536
-                bed += c_div(tone.sample() * breath * level, 256 * 1024)
-            drums = 0
-            if kick_remaining:
-                drums += c_div(c_div(kick.sample() * kick_remaining, kick_length), 5)
-                kick_remaining -= 1
-            if snare_remaining:
-                snare_mix = snare_a.sample() + snare_b.sample()
-                drums += c_div(c_div(snare_mix * snare_remaining, snare_length), 16)
-                snare_remaining -= 1
-            if hat_remaining:
-                hat_mix = hat_a.sample() + hat_b.sample() + hat_c.sample()
-                drums += c_div(c_div(hat_mix * hat_remaining, hat_length), 40)
-                hat_remaining -= 1
-            sample = bed + c_div(lead.sample(), 32) + c_div(bass.sample(), 18) + c_div(drums * 72, 100)
-            sample = c_div(sample * gain, 2048)
-            sample = max(-32768, min(32767, sample))
-            chunk.extend(struct.pack("<h", sample))
-            beat_remaining -= 1
-
-            if len(chunk) >= 16_384:
-                output.writeframesraw(chunk)
-                chunk.clear()
+        frame = 0
+        previous = (None, None)
+        fade_interval = 32
+        while frame < sample_count:
+            frame, previous, fade_interval = write_song(output, chunk, rng, tables, frame, sample_count,
+                                                       previous, fade_interval)
         if chunk:
             output.writeframesraw(chunk)
-
-    print(f"Saved {path}: {NOTE_NAMES[tonic % 12]} {scale_name}, "
-          f"{bpm} BPM in {meter.numerator}/{meter.denominator}, drone swells {swell_seconds}s, "
-          f"{len(song.motifs)} shared motifs, {seconds}s audio")
+    print(f"Saved {seconds}s of audio to {path}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", nargs="?", default="PocketDrone-preview.wav")
     parser.add_argument("--seconds", type=int, default=30, help="render length (default: 30)")
-    parser.add_argument("--seed", type=int, help="repeatable random scene")
+    parser.add_argument("--seed", type=int, help="repeatable songs")
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error("--seconds must be at least 1")
