@@ -257,20 +257,19 @@ const terrainProfiles = [
   { name: 'dune shore', paint: paintDuneShore },
   { name: 'red-rock canyon', paint: paintRedCanyon },
   { name: 'glacial fjord', paint: paintGlacialFjord, openWater: true },
-  { name: 'volcanic caldera', paint: paintVolcanicCaldera },
   { name: 'cypress bayou', paint: paintCypressBayou },
-  { name: 'lighthouse coast', paint: paintLighthouseCoast, openWater: true },
+  { name: 'lighthouse coast', paint: paintLighthouseCoast, openWater: true, surf: true, beams: true },
   { name: 'flooded observatory', paint: paintFloodedObservatory, openWater: true },
-  { name: 'basalt sea stacks', paint: paintBasaltStacks, openWater: true }
+  { name: 'basalt sea stacks', paint: paintBasaltStacks, openWater: true, surf: true }
 ];
 
 function createTerrainStrip(horizon, palette, seed, terrain, foreground) {
   const chunkWidth = 192;
   const cache = new Map();
 
-  return (width, offset) => {
-    const first = Math.floor(offset / chunkWidth);
-    const last = Math.floor((offset + width - 1) / chunkWidth);
+  return (width, offset, margin = 0) => {
+    const first = Math.floor((offset - margin) / chunkWidth);
+    const last = Math.floor((offset + width + margin - 1) / chunkWidth);
     for (const index of cache.keys()) {
       if (index < first - 1 || index > last + 1) cache.delete(index);
     }
@@ -281,8 +280,10 @@ function createTerrainStrip(horizon, palette, seed, terrain, foreground) {
       if (!cache.has(index)) {
         const sprite = cityLayer(chunkWidth, horizon + 4);
         const ctx = sprite.getContext('2d');
-        const windows = terrain.paint(ctx, chunkWidth, horizon, palette, seed, foreground, origin) ?? [];
-        cache.set(index, { sprite, windows });
+        const beacons = terrain.beams && foreground ? [] : undefined;
+        const windows = terrain.paint(ctx, chunkWidth, horizon, palette, seed, foreground, origin, beacons) ?? [];
+        const land = terrain.surf ? ctx.getImageData(0, horizon, chunkWidth, 1).data : undefined;
+        cache.set(index, { sprite, windows, land, beacons });
       }
       visible.push({ ...cache.get(index), left: origin - offset });
     }

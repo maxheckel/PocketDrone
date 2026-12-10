@@ -20,68 +20,101 @@ function shoreProfile(ctx, width, base, color, topAt) {
 function paintDuneShore(ctx, width, horizon, palette, seed, foreground, origin) {
   const phase = cityRandom(seed)() * Math.PI * 2;
   const sand = interpolateColor(foreground ? palette.building : palette.far, '#d79c63', foreground ? 0.62 : 0.74);
-  const shade = interpolateColor(sand, palette.shadow, 0.30);
-  const slopingSand = interpolateColor(sand, shade, 0.45);
-  const rim = interpolateColor(sand, palette.light, 0.4);
-  const rise = horizon * (foreground ? 0.22 : 0.49);
-  const frequency = foreground ? 0.051 : 0.024;
+  const shade = interpolateColor(sand, palette.shadow, 0.31);
+  const rim = interpolateColor(sand, palette.light, 0.37);
+  const tones = Array.from({ length: 6 }, (_, index) => interpolateColor(sand, shade, index / 5));
+  const spacing = Math.max(38, Math.round(horizon * (foreground ? 1.3 : 2.2)));
+  const rise = horizon * (foreground ? 0.19 : 0.35);
+  let region;
+  let height;
+  let crest;
   for (let x = 0; x < width; x++) {
     const worldX = origin + x;
-    const curve = worldX * frequency + Math.sin(worldX * 0.019 + phase) * 0.94 + phase;
-    const shoulder = ((Math.sin(curve) + 1) / 2) ** 1.45;
-    const top = horizon - Math.max(2, Math.round(rise * (0.14 + shoulder * 0.86)));
-    const slope = Math.cos(curve);
-    ctx.fillStyle = slope < -0.31 ? shade : slope < 0.05 ? slopingSand : sand;
+    const warped = worldX / spacing + Math.sin(worldX * 0.013 + phase) * 0.32 +
+      Math.sin(worldX * 0.029 + phase) * 0.09;
+    const index = Math.floor(warped);
+    if (index !== region) {
+      region = index;
+      const random = terrainRandom(seed, region);
+      height = rise * (0.38 + random() * 0.72);
+      crest = 0.62 + random() * 0.16;
+    }
+    const distance = warped - index;
+    const windward = distance <= crest;
+    const slope = windward ? distance / crest : (1 - distance) / (1 - crest);
+    const drift = horizon * (0.029 + Math.sin(worldX * 0.017 + phase) * 0.012);
+    const top = horizon - Math.max(2, Math.round(drift + height * Math.sin(slope * Math.PI / 2) ** 1.45));
+    const tone = windward ? Math.round(slope * 2) : Math.round(2 + (1 - slope) ** 0.65 * 3);
+    ctx.fillStyle = tones[tone];
     ctx.fillRect(x, top, 1, horizon - top + 1);
-    ctx.fillStyle = rim;
-    ctx.fillRect(x, top, 1, 1);
-    const stripe = Math.round(top + (horizon - top) * 0.42);
-    if (Math.sin(curve + 0.35) > -0.4 && stripe > top + 2) {
-      ctx.fillStyle = rim + '61';
-      ctx.fillRect(x, stripe, 1, 1);
+    if (windward && slope > 0.61) {
+      ctx.fillStyle = rim + '9a';
+      ctx.fillRect(x, top, 1, 1);
+    }
+    const ripple = Math.sin(worldX * 0.16 + phase) + Math.sin(worldX * 0.049 - phase);
+    if (ripple > 0.37 && horizon - top > 4) {
+      ctx.fillStyle = rim + '56';
+      ctx.fillRect(x, top + Math.round((horizon - top) * (0.28 + 0.12 * Math.sin(worldX * 0.07))), 1, 1);
     }
   }
   if (!foreground) return;
-  shoreFeatures(width, origin, seed, 23, 8, (x, _worldX, random) => {
-    if (random() < 0.29) return;
-    const reed = 2 + Math.floor(random() * horizon * 0.056);
+  shoreFeatures(width, origin, seed, 27, 8, (x, _worldX, random) => {
+    if (random() < 0.48) return;
+    const stem = 2 + Math.floor(random() * horizon * 0.038);
     const bottom = horizon - 1 - Math.floor(random() * 3);
     ctx.fillStyle = shade;
-    ctx.fillRect(x, bottom - reed, 1, reed + 1);
-    ctx.fillRect(x - 2, bottom - reed, 2, 1);
-    ctx.fillRect(x + 2, bottom - reed + 2, 1, Math.max(1, reed - 2));
+    ctx.fillRect(x, bottom - stem, 1, stem + 1);
+    ctx.fillRect(x - 2, bottom - stem, 2, 1);
+    ctx.fillRect(x + 2, bottom - stem + 2, 1, Math.max(1, stem - 2));
   });
 }
 
 function paintRedCanyon(ctx, width, horizon, palette, seed, foreground, origin) {
   if (foreground) {
     const phase = seed % 55;
-    const ridge = x => horizon - Math.max(2, Math.round(horizon * (0.06 + 0.032 * Math.sin((origin + x) * 0.08 + phase))));
+    const ridge = x => {
+      const worldX = origin + x;
+      const shelf = Math.sin(worldX * 0.019 + phase) * 0.021 + Math.sin(worldX * 0.053 - phase) * 0.016;
+      const rubble = Math.sin(worldX * 0.21 + phase) * 1.7;
+      return horizon - Math.max(2, Math.round(horizon * (0.052 + shelf) + rubble));
+    };
     const clay = interpolateColor(palette.shadow, '#805344', 0.54);
     shoreProfile(ctx, width, horizon, clay, ridge);
-    ctx.fillStyle = interpolateColor(clay, palette.light, 0.28);
+    ctx.fillStyle = interpolateColor(clay, palette.light, 0.24);
     for (let x = 0; x < width; x++) ctx.fillRect(x, ridge(x), 1, 1);
     return;
   }
   const sandstone = interpolateColor(palette.far, '#bc624c', 0.7);
-  const strata = [
-    sandstone, interpolateColor(sandstone, '#eaa477', 0.56), interpolateColor(sandstone, '#673948', 0.48)
-  ];
-  const spacing = Math.max(49, Math.round(horizon * 0.75));
-  shoreFeatures(width, origin, seed, spacing, spacing * 1.7, (x, _worldX, random) => {
-    const height = Math.round(horizon * (0.27 + random() * 0.35));
-    const crest = 3 + Math.floor(random() * spacing * 0.33);
-    const flare = spacing * (0.28 + random() * 0.47);
-    const tilt = (random() - 0.5) * 0.34;
-    for (let row = 0; row <= height; row++) {
-      const ledge = Math.floor(row / 3) * 1.1;
-      const half = crest + Math.floor(flare * (row / height) ** 2.2 + ledge * 0.35);
-      const center = x + Math.round(row * tilt);
-      const y = horizon - height + row;
-      ctx.fillStyle = strata[row % 9 < 2 ? 1 : row % 9 > 6 ? 2 : 0];
-      ctx.fillRect(center - half, y, half * 2 + 1, 1);
-      ctx.fillStyle = palette.shadow + '66';
-      ctx.fillRect(center + Math.round(half * 0.32), y, Math.ceil(half * 0.68) + 1, 1);
+  const light = interpolateColor(sandstone, '#e6a373', 0.48);
+  const dark = interpolateColor(sandstone, palette.shadow, 0.42);
+  const spacing = Math.max(48, Math.round(horizon * 0.87));
+  shoreFeatures(width, origin, seed, spacing, spacing * 1.55, (x, _worldX, random) => {
+    const form = random();
+    const height = horizon * (0.19 + random() * 0.36 + (form < 0.23 ? 0.10 : 0));
+    const summit = spacing * (form < 0.23 ? 0.025 : 0.09 + random() * 0.20);
+    const left = spacing * (0.24 + random() * 0.48);
+    const right = spacing * (0.22 + random() * 0.45);
+    const fault = (random() - 0.5) * 0.44;
+    const phase = random() * Math.PI * 2;
+    const bandStep = Math.max(4, Math.round(height * (0.12 + random() * 0.12)));
+    for (let column = -Math.ceil(summit + left); column <= summit + right; column++) {
+      const beyond = Math.max(0, Math.abs(column) - summit);
+      const slope = Math.max(0, 1 - beyond / (column < 0 ? left : right));
+      const cap = 0.96 + 0.045 * Math.sin(column * 0.21 + phase) - column * fault / spacing;
+      const ledge = slope > 0.77 ? 0.65 + (slope - 0.77) / 0.23 * 0.35 : 0.65 * (slope / 0.77) ** 1.95;
+      const rise = Math.round(height * cap * ledge + slope * Math.sin(column * 0.83 + phase) * 1.3);
+      if (rise < 2) continue;
+      const top = horizon - rise;
+      const shadow = column > summit * 0.26 + rise * fault + Math.sin(column * 0.22 + phase) * 2;
+      ctx.fillStyle = shadow ? dark : sandstone;
+      ctx.fillRect(x + column, top, 1, rise + 1);
+      const seam = Math.round(column * fault * 0.17 + Math.sin(column * 0.08 + phase) * 1.2);
+      for (let y = horizon - bandStep; y + seam > top; y -= bandStep) {
+        if (y + seam >= horizon) continue;
+        const broken = Math.sin(column * 0.33 + y * 0.19 + phase);
+        ctx.fillStyle = shadow || broken < -0.18 ? sandstone : light;
+        if (broken > -0.68) ctx.fillRect(x + column, y + seam, 1, 1);
+      }
     }
   });
 }
@@ -111,47 +144,6 @@ function paintGlacialFjord(ctx, width, horizon, palette, seed, foreground, origi
       if (fissure > 0.70 && column % cracks !== 0) {
         ctx.fillStyle = deepIce;
         ctx.fillRect(x + column, top + Math.floor(rise * 0.32), 1, Math.max(1, Math.floor(rise * 0.53)));
-      }
-    }
-  });
-}
-
-function paintVolcanicCaldera(ctx, width, horizon, palette, seed, foreground, origin) {
-  const phase = (seed >>> 24) * 0.27;
-  if (foreground) {
-    shoreProfile(ctx, width, horizon, interpolateColor(palette.shadow, '#24202e', 0.48), x => (
-      horizon - Math.max(2, Math.round(horizon * (0.06 + Math.sin((x + origin) * 0.066 + phase) * 0.04)))
-    ));
-    shoreFeatures(width, origin, seed, 26, 12, (x, _worldX, random) => {
-      const height = 2 + Math.floor(random() * horizon * 0.065);
-      ctx.fillStyle = interpolateColor(palette.building, '#483641', 0.48);
-      ctx.fillRect(x, horizon - height, 2 + Math.floor(random() * 8), height);
-      ctx.fillRect(x + 2, horizon - height - 1, 3, 1);
-    });
-    return;
-  }
-  const ash = interpolateColor(palette.far, '#503b55', 0.52);
-  const lava = interpolateColor(palette.neon, '#ff552b', 0.82);
-  const spacing = Math.max(83, Math.round(horizon * 1.5));
-  shoreFeatures(width, origin, seed, spacing, spacing * 1.25, (x, _worldX, random) => {
-    const height = Math.round(horizon * (0.35 + random() * 0.3));
-    const brim = 5 + Math.floor(random() * spacing * 0.12);
-    const widthScale = spacing * (0.34 + random() * 0.24);
-    const vent = random() < 0.5 ? -1 : 1;
-    for (let row = 0; row <= height; row++) {
-      const depth = row / height;
-      const half = brim + Math.floor(widthScale * depth ** 1.6 + Math.sin(row * 0.34 + phase) * 2);
-      const y = horizon - height + row;
-      ctx.fillStyle = ash;
-      ctx.fillRect(x - half, y, half * 2 + 1, 1);
-      ctx.fillStyle = palette.shadow + 'a2';
-      const shadow = Math.round(depth * half * 0.35);
-      ctx.fillRect(x + shadow, y, half - shadow + 1, 1);
-      const channel = x + Math.round(vent * half * 0.49 + Math.sin(row * 0.32 + phase) * depth * 4);
-      if (depth < 0.76) {
-        ctx.fillStyle = row % 5 === 0 ? lava : lava + 'aa';
-        ctx.fillRect(channel, y, row < height * 0.28 ? 2 : 1, 1);
-        if (row < 2) ctx.fillRect(x - brim, y, brim * 2, 1);
       }
     }
   });
@@ -198,32 +190,48 @@ function paintCypressBayou(ctx, width, horizon, palette, seed, foreground, origi
   });
 }
 
-function paintLighthouseCoast(ctx, width, horizon, palette, seed, foreground, origin) {
+function paintLighthouseCoast(ctx, width, horizon, palette, seed, foreground, origin, beacons) {
   const rock = interpolateColor(foreground ? palette.building : palette.far, '#c0b6a1', foreground ? 0.53 : 0.31);
   const cap = interpolateColor(palette.shadow, '#5e785e', 0.61);
   const span = Math.max(65, Math.round(horizon * (foreground ? 1.18 : 1.2)));
-  const shadedRock = interpolateColor(rock, palette.shadow, 0.16);
+  const shadedRock = interpolateColor(rock, palette.shadow, 0.23);
+  const ledge = interpolateColor(rock, palette.haze, 0.28);
+  const lampColor = interpolateColor(palette.light, '#ffe5a2', 0.7);
   const windows = [];
   shoreFeatures(width, origin, seed, span, span, (x, _worldX, random) => {
     const reach = Math.round(span * (0.28 + random() * 0.23));
     const rise = Math.round(horizon * (0.15 + random() * 0.23) * (foreground ? 0.73 : 1));
     const top = horizon - rise;
-    for (let column = -reach; column <= reach; column++) {
+    const phase = random() * Math.PI * 2;
+    const ridgeAt = column => {
       const edge = Math.abs(column) / reach;
-      const ridge = top + Math.round(rise * (edge ** 9 + Math.sin(column * 0.13) * 0.08));
+      const contour = Math.sin(column * 0.056 + phase) * 0.072 + Math.sin(column * 0.23 - phase) * 0.036;
+      return top + Math.round(rise * (edge ** 8 + contour));
+    };
+    for (let column = -reach; column <= reach; column++) {
+      const ridge = ridgeAt(column);
       if (ridge > horizon) continue;
-      ctx.fillStyle = column % 9 > 5 ? rock : shadedRock;
+      const seam = Math.sin(column * 0.34 + phase) + Math.cos(column * 0.83);
+      ctx.fillStyle = seam > 0.16 ? rock : shadedRock;
       ctx.fillRect(x + column, ridge, 1, horizon + 1 - ridge);
       ctx.fillStyle = cap;
       ctx.fillRect(x + column, ridge, 1, Math.min(3, horizon + 1 - ridge));
+      const shelf = Math.round(ridge + (horizon - ridge) * 0.43 + Math.cos(column * 0.18 + phase));
+      if (shelf > ridge + 3 && seam > -0.5) {
+        ctx.fillStyle = ledge;
+        ctx.fillRect(x + column, shelf, 1, 1);
+      }
     }
     if (!foreground || random() < 0.32) return;
     const striped = random() < 0.57;
     const height = Math.round(horizon * ((striped ? 0.25 : 0.14) + random() * 0.15));
-    const beacon = top - height;
     const tower = Math.max(3, Math.round(height * (striped ? 0.15 : 0.26)));
+    const foot = Math.max(ridgeAt(-tower), ridgeAt(0), ridgeAt(tower)) + 1;
+    const beacon = foot - height;
     const paint = interpolateColor(palette.light, '#f2dfca', 0.48);
     const stripe = interpolateColor(palette.neon, '#aa4a45', 0.73);
+    ctx.fillStyle = shadedRock;
+    ctx.fillRect(x - tower - 2, foot - 2, tower * 2 + 5, 3);
     for (let row = 0; row < height; row++) {
       const half = Math.round(tower * (0.55 + row / height * 0.45));
       const band = Math.floor(row / Math.max(2, height / 5));
@@ -236,12 +244,15 @@ function paintLighthouseCoast(ctx, width, horizon, palette, seed, foreground, or
     ctx.fillRect(x - tower - 1, beacon - 3, tower * 2 + 3, 4);
     ctx.fillRect(x - tower, beacon - 5, tower * 2 + 1, 2);
     if (striped) ctx.fillRect(x - 1, beacon - 6, 3, 1);
-    const lamp = { x: x - tower + 1, y: beacon - 2, width: tower * 2 - 1, color: '#ffe9a6' };
+    const lamp = { x: x - tower + 1, y: beacon - 2, width: tower * 2 - 1, color: lampColor };
     ctx.fillStyle = lamp.color;
     ctx.fillRect(lamp.x, lamp.y, lamp.width, 2);
     const left = Math.max(0, lamp.x);
     const right = Math.min(width, lamp.x + lamp.width);
     if (right > left) windows.push({ ...lamp, x: left, width: right - left });
+    if (beacons && x >= 0 && x < width) {
+      beacons.push({ x, y: lamp.y, phase: random() * Math.PI * 2, speed: 0.58 + random() * 0.32 });
+    }
   });
   return windows;
 }
@@ -303,14 +314,32 @@ function paintFloodedObservatory(ctx, width, horizon, palette, seed, foreground,
     ctx.fillStyle = palette.neon + 'a3';
     ctx.fillRect(x - 1, spring + 5, 3, 2);
   });
+
+  const bank = interpolateColor(stone, '#81775c', 0.58);
+  const rimSoil = interpolateColor(bank, palette.light, 0.26);
+  const phase = (seed >>> 22) * 0.13;
+  for (let x = 0; x < width; x++) {
+    const worldX = origin + x;
+    const rise = Math.max(3, Math.round(horizon * (0.039 + Math.sin(worldX * 0.047 + phase) * 0.017) +
+      Math.sin(worldX * 0.26 - phase) * 1.4));
+    const top = horizon - rise;
+    ctx.fillStyle = bank;
+    ctx.fillRect(x, top, 1, rise + 1);
+    ctx.fillStyle = Math.sin(worldX * 0.38 + phase) > -0.38 ? rimSoil : palette.far;
+    ctx.fillRect(x, top, 1, 1);
+    ctx.fillStyle = palette.shadow;
+    ctx.fillRect(x, horizon, 1, 1);
+  }
 }
 
 function paintBasaltStacks(ctx, width, horizon, palette, seed, foreground, origin) {
   const face = interpolateColor(foreground ? palette.building : palette.far, '#536472', 0.47);
   const ridge = interpolateColor(face, palette.light, foreground ? 0.31 : 0.23);
   const moss = interpolateColor(face, '#758360', 0.57);
+  const rockShelf = interpolateColor(face, '#918273', foreground ? 0.51 : 0.32);
+  const wetRock = interpolateColor(rockShelf, palette.shadow, 0.38);
   const spacing = Math.max(38, Math.round(horizon * (foreground ? 0.56 : 0.95)));
-  shoreFeatures(width, origin, seed, spacing, spacing, (x, _worldX, random) => {
+  shoreFeatures(width, origin, seed, spacing, spacing * 1.25, (x, _worldX, random) => {
     const height = Math.round(horizon * (0.17 + random() * 0.32) * (foreground ? 1 : 0.66));
     const cap = 2 + Math.floor(random() * spacing * 0.18);
     const lean = (random() - 0.5) * 0.51;
@@ -336,5 +365,86 @@ function paintBasaltStacks(ctx, width, horizon, palette, seed, foreground, origi
         ctx.fillRect(center - half + 1, y - 1, half * 2 - 1, 1);
       }
     }
+    const foot = x + Math.round(height * lean);
+    const breadth = cap + Math.round(spacing * 0.42 + random() * spacing * 0.09);
+    const apron = Math.max(2, Math.round(horizon * (foreground ? 0.04 : 0.024)));
+    for (let column = -breadth; column <= breadth; column++) {
+      const contour = (1 - Math.abs(column) / breadth) ** 0.5 * apron + Math.sin(column * 0.72 + height);
+      const rise = Math.max(1, Math.round(contour));
+      ctx.fillStyle = wetRock;
+      ctx.fillRect(foot + column, horizon - rise, 1, rise + 1);
+      ctx.fillStyle = rockShelf;
+      ctx.fillRect(foot + column, horizon - rise, 1, 1);
+    }
   });
+}
+
+function drawLighthouseBeams(ctx, coast, width, horizon, time, palette, visibility) {
+  const color = interpolateColor(palette.light, '#ffe5a2', 0.7);
+  for (const { x, y, phase, speed } of coast.beacons) {
+    const angle = phase + time * speed;
+    const sweep = Math.sin(angle);
+    const facing = (Math.cos(angle) + 1) / 2;
+    const tip = Math.round(x + sweep * horizon * 0.93);
+    const reach = Math.abs(tip - x);
+    if (Math.max(x, tip) < -2 || Math.min(x, tip) > width + 2) continue;
+    const strength = (palette.daylight ? 0.46 : 0.94) * (0.54 + facing * 0.46) * (0.55 + visibility * 0.45);
+    const glow = ctx.createRadialGradient(x, y, 0, x, y, 3 + facing * 3);
+    glow.addColorStop(0, color + 'ec');
+    glow.addColorStop(1, color + '00');
+    ctx.globalAlpha = strength;
+    ctx.fillStyle = glow;
+    ctx.fillRect(x - 6, y - 6, 12, 12);
+    if (reach < 2) continue;
+
+    const beam = ctx.createLinearGradient(x, 0, tip, 0);
+    beam.addColorStop(0, color + 'a8');
+    beam.addColorStop(0.27, color + '69');
+    beam.addColorStop(1, color + '00');
+    const spread = Math.max(1, Math.round(reach * (0.08 + facing * 0.035)));
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 0.5);
+    ctx.lineTo(tip, y - spread);
+    ctx.lineTo(tip, y + spread * 0.60);
+    ctx.lineTo(x, y + 1.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = strength * 0.56;
+    ctx.fillRect(Math.min(x, tip), y, reach, 1);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawCoastalSurf(ctx, land, width, horizon, time, offset, chop, palette) {
+  const foam = interpolateColor(palette.haze, '#d7f3ee', 0.64);
+  const swell = time * (0.78 + chop * 0.18);
+  ctx.fillStyle = foam;
+  for (let x = 0; x < width; x++) {
+    if (!land[x]) continue;
+    const worldX = x + offset;
+    const crest = Math.sin(swell * 5.4 + worldX * 0.09);
+    if (crest > 0.28 && Math.sin(worldX * 0.32 - swell * 2.1) > -0.48) {
+      ctx.globalAlpha = 0.16 + crest * 0.21;
+      ctx.fillRect(x, horizon + 1 + Math.round((1 - crest) * 2 * chop), 1, 1);
+    }
+    for (let side = -1; side <= 1; side += 2) {
+      if (x + side < 0 || x + side >= width || land[x + side]) continue;
+      const phase = swell * 0.68 + Math.sin(worldX * 0.031) * 0.22;
+      const progress = phase - Math.floor(phase);
+      const spread = Math.min(12, 5 + Math.round(chop * 4));
+      for (let step = 1; step <= spread && !land[x + side * step]; step++) {
+        const fraction = step / spread;
+        const row = horizon + Math.round(1 + (1 - progress) * 4 + fraction * fraction * 2);
+        ctx.globalAlpha = Math.sin(progress * Math.PI) * (1 - fraction * 0.78) * 0.61;
+        ctx.fillRect(x + side * step, row, 1, 1);
+      }
+      if (progress > 0.74) {
+        ctx.globalAlpha = (1 - progress) * 1.8;
+        ctx.fillRect(x + side, horizon - 1, 1, 1);
+        ctx.fillRect(x + side * 3, horizon - 2, 1, 1);
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
 }
