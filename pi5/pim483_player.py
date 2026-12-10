@@ -5,18 +5,20 @@ import argparse
 from base64 import b64decode
 import json
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import re
 import signal
 from subprocess import PIPE, Popen, TimeoutExpired
-from threading import Lock
 import time
 
 from PIL import Image, ImageDraw, ImageFont
 
+from bluetooth_audio import BluetoothMenu
 from pim483_display import CYAN, PANEL_SIZE, PIXELS, PirateDisplay, Waterfront, mix
 
 
 BUTTONS = {5: "A", 6: "B", 16: "X", 24: "Y"}
+PAIRING_HOLD_SECONDS = 2
 FRAME_BYTES = PIXELS * PIXELS * 4
 FONT = "DejaVuSansMono.ttf"
 
@@ -67,27 +69,47 @@ def artwork_frame(pixels, fallback, elapsed):
     return art.resize((PANEL_SIZE, PANEL_SIZE), Image.Resampling.NEAREST)
 
 
-def watch_buttons(display, player, callbacks):
-    gpio = display.gpio
-    lock = Lock()
-    last_press = {}
+class ButtonInput:
+    def __init__(self):
+        self.events = SimpleQueue()
+        self.last_press = {}
+        self.b_since = None
+        self.b_held = False
 
-    def pressed(_chip, pin, _level, _when):
-        now = time.monotonic()
-        with lock:
-            if now - last_press.get(pin, float("-inf")) < 0.15:
-                return
-            last_press[pin] = now
+    def edge(self, _chip, pin, level, _when):
+        self.events.put((BUTTONS[pin], level, time.monotonic()))
+
+    def read(self, now):
+        actions = []
+        while True:
             try:
-                player.stdin.write(f"{BUTTONS[pin]}\n".encode())
-                player.stdin.flush()
-            except BrokenPipeError:
-                pass
+                button, level, when = self.events.get_nowait()
+            except Empty:
+                break
+            if button != "B":
+                if level == 0 and when - self.last_press.get(button, float("-inf")) >= 0.15:
+                    self.last_press[button] = when
+                    actions.append(button)
+            elif level == 0 and self.b_since is None:
+                self.b_since = when
+                self.b_held = False
+            elif level == 1 and self.b_since is not None:
+                if not self.b_held:
+                    actions.append("pair" if when - self.b_since >= PAIRING_HOLD_SECONDS else "B")
+                self.b_since = None
+        if self.b_since is not None and not self.b_held and now - self.b_since >= PAIRING_HOLD_SECONDS:
+            self.b_held = True
+            actions.append("pair")
+        return actions
 
+
+def watch_buttons(display, buttons, callbacks):
+    gpio = display.gpio
     for pin in BUTTONS:
-        gpio.gpio_claim_alert(display.chip, pin, gpio.FALLING_EDGE, gpio.SET_PULL_UP)
+        edge = gpio.BOTH_EDGES if BUTTONS[pin] == "B" else gpio.FALLING_EDGE
+        gpio.gpio_claim_alert(display.chip, pin, edge, gpio.SET_PULL_UP)
         gpio.gpio_set_debounce_micros(display.chip, pin, 20_000)
-        callbacks.append(gpio.callback(display.chip, pin, gpio.FALLING_EDGE, pressed))
+        callbacks.append(gpio.callback(display.chip, pin, edge, buttons.edge))
     print("PIM483 buttons ready (A/B/X/Y).", flush=True)
 
 
@@ -102,6 +124,7 @@ def main():
     display = PirateDisplay()
     callbacks = []
     player = None
+    bluetooth = None
     stopping = False
 
     def stop(_signum, _frame):
@@ -116,19 +139,33 @@ def main():
         display.show(fallback.frame(0))
         display.backlight(True)
         player = Popen([args.node, str(native), str(args.public.resolve())], stdin=PIPE, stdout=PIPE)
-        watch_buttons(display, player, callbacks)
+        buttons = ButtonInput()
+        bluetooth = BluetoothMenu(player.pid)
+        watch_buttons(display, buttons, callbacks)
         for record in player.stdout:
             if stopping:
                 break
+            now = time.monotonic()
+            bluetooth.update(now)
+            for button in buttons.read(now):
+                if button == "pair":
+                    bluetooth.toggle()
+                elif not bluetooth.button(button):
+                    player.stdin.write(f"{button}\n".encode())
+                    player.stdin.flush()
             frame = json.loads(record)
             pixels = b64decode(frame["pixels"], validate=True)
             if len(pixels) != FRAME_BYTES:
                 raise ValueError("Incorrect native LCD frame size")
             image = artwork_frame(pixels, fallback, 0)
-            display.show(readout.draw(image, frame["details"]))
+            readout.draw(image, frame["details"])
+            bluetooth.draw(image)
+            display.show(image)
         if not stopping:
             raise RuntimeError(f"The native player exited ({player.wait()}).")
     finally:
+        if bluetooth is not None:
+            bluetooth.close()
         for callback in callbacks:
             callback.cancel()
         if player is not None:

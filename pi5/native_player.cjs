@@ -1,9 +1,13 @@
+const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
+const { promisify } = require('node:util');
 const vm = require('node:vm');
 const { createCanvas } = require('@napi-rs/canvas');
 
+const exec = promisify(execFile);
+const defaultSink = '@DEFAULT_AUDIO_SINK@';
 const size = 120;
 const art = createCanvas(size, size);
 const ctx = art.getContext('2d');
@@ -34,8 +38,8 @@ let landscape;
 let incoming;
 let track;
 let spoken;
-let volume = 75;
 let playing = false;
+let volumeStatus = '';
 let volumeShownUntil = 0;
 
 function setScene(scene, start, manual) {
@@ -115,6 +119,19 @@ function drawScene(now) {
   return accent;
 }
 
+async function changeVolume(increase) {
+  const options = { timeout: 1500 };
+  await exec('wpctl', ['set-volume', '--limit', '1.0', defaultSink, increase ? '5%+' : '5%-'], options);
+  const { stdout } = await exec('wpctl', ['get-volume', defaultSink], options);
+  const [, level, muted] = /^Volume: (\d+(?:\.\d+)?)( \[MUTED\])?/.exec(stdout) ?? [];
+  if (level === undefined) throw new Error('Could not read the system output volume.');
+  if (increase && muted) await exec('wpctl', ['set-mute', defaultSink, '0'], options);
+  const percent = Math.round(Number(level) * 100);
+  volumeStatus = muted && !increase ? 'MUTED' : `VOL ${percent}%`;
+  volumeShownUntil = performance.now() + 1900;
+  console.error(`System volume: ${volumeStatus}`);
+}
+
 async function main() {
   const { AudioContext } = await import('node-web-audio-api');
   const audio = new AudioContext({ latencyHint: 'playback' });
@@ -122,10 +139,7 @@ async function main() {
   analyser.fftSize = 4096;
   analyser.minDecibels = -88;
   analyser.maxDecibels = -24;
-  const gain = audio.createGain();
-  gain.gain.value = volume / 100;
-  analyser.connect(gain);
-  gain.connect(audio.destination);
+  analyser.connect(audio.destination);
   const bins = new Uint8Array(analyser.frequencyBinCount);
   const player = createSongPlayer(audio, analyser, {
     setScene, setWord,
@@ -153,14 +167,7 @@ async function main() {
     controls = controls.then(async () => {
       if (button === 'A') player.randomize();
       if (button === 'B') await setPlaying(!playing);
-      if (button === 'X' || button === 'Y') {
-        volume = Math.max(0, Math.min(100, volume + (button === 'X' ? 5 : -5)));
-        const now = audio.currentTime;
-        gain.gain.cancelScheduledValues(now);
-        gain.gain.setTargetAtTime(volume / 100, now, 0.03);
-        volumeShownUntil = performance.now() + 1900;
-        console.error(`Volume: ${volume}%`);
-      }
+      if (button === 'X' || button === 'Y') await changeVolume(button === 'X');
     }).catch(error => console.error(error));
   });
 
@@ -183,7 +190,7 @@ async function main() {
     energy.treble += ((playing ? band(2100, 10500) : 0) - energy.treble) * 0.4;
     const accent = drawScene(audio.currentTime);
     const pixels = Buffer.from(ctx.getImageData(0, 0, size, size).data).toString('base64');
-    const status = performance.now() < volumeShownUntil ? `VOL ${volume}%` : playing ? '' : 'PAUSED';
+    const status = performance.now() < volumeShownUntil ? volumeStatus : playing ? '' : 'PAUSED';
     pendingFrame = true;
     process.stdout.write(`${JSON.stringify({ pixels, details: { ...track, accent, status } })}\n`, () => {
       pendingFrame = false;

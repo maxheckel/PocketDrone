@@ -142,7 +142,50 @@ const wordBank = [
   { word: 'unknown', phonemes: ['uh', 'n', 'n', 'oh', 'n'], stressedVowel: 3 },
   { word: 'renewal', phonemes: ['r', 'ih', 'n', 'oo', 'schwa', 'l'], stressedVowel: 3 },
   { word: 'awakening', phonemes: ['schwa', 'w', 'ay', 'k', 'schwa', 'n', 'ih', 'ng'], stressedVowel: 2 },
-  { word: 'freedom', phonemes: ['f', 'r', 'ee', 'd', 'schwa', 'm'], stressedVowel: 2 }
+  { word: 'freedom', phonemes: ['f', 'r', 'ee', 'd', 'schwa', 'm'], stressedVowel: 2 },
+  ...[
+    ['harbor', 'h ah r b er'],
+    ['forest', 'f oh r ih s t'],
+    ['coastline', 'k oh s t l eye n'],
+    ['canyon', 'k ae n y schwa n'],
+    ['hollow', 'h ah l oh'],
+    ['desert', 'd eh z er t'],
+    ['marsh', 'm ah r sh'],
+    ['island', 'eye l schwa n d'],
+    ['woodland', 'w oo d l ae n d'],
+    ['headland', 'h eh d l schwa n d'],
+    ['summit', 's uh m ih t'],
+    ['estuary', 'eh s t y oo eh r ee'],
+    ['midnight', 'm ih d n eye t'],
+    ['nightfall', 'n eye t f ah l'],
+    ['sunset', 's uh n s eh t'],
+    ['moonrise', 'm oo n r eye z'],
+    ['daybreak', 'd ay b r ay k'],
+    ['darkness', 'd ah r k n schwa s'],
+    ['heartbeat', 'h ah r t b ee t'],
+    ['whisper', 'w ih s p er'],
+    ['footfall', 'f oo t f ah l'],
+    ['melody', 'm eh l schwa d ee'],
+    ['murmur', 'm er m er'],
+    ['hush', 'h uh sh'],
+    ['rhythm', 'r ih dh schwa m'],
+    ['birdsong', 'b er d s ah ng'],
+    ['undertow', 'uh n d er t oh'],
+    ['pilgrim', 'p ih l g r ih m'],
+    ['omen', 'oh m schwa n'],
+    ['promise', 'p r ah m ih s'],
+    ['yearning', 'y er n ih ng'],
+    ['belonging', 'b ih l ah ng ih ng', 3],
+    ['solitude', 's ah l ih t oo d'],
+    ['surrender', 's schwa r eh n d er', 3],
+    ['absence', 'ae b s schwa n s'],
+    ['tomorrow', 't schwa m ah r oh', 3],
+    ['returning', 'r ih t er n ih ng', 3],
+    ['afterglow', 'ae f t er g l oh'],
+    ['song', 's ah ng'],
+    ['light', 'l eye t'],
+    ['fog', 'f ah g']
+  ].map(([word, phonemes, stressedVowel]) => ({ word, phonemes: phonemes.split(' '), stressedVowel }))
 ];
 const sentenceWords = new Map([
   ...wordBank.map(entry => [entry.word, entry]),
@@ -162,25 +205,92 @@ const sentenceWords = new Map([
   ['falls', { word: 'falls', phonemes: ['f', 'ah', 'l', 'z'] }],
   ['stays', { word: 'stays', phonemes: ['s', 't', 'ay', 'z'] }],
   ['returns', { word: 'returns', phonemes: ['r', 'ih', 't', 'er', 'n', 'z'], stressedVowel: 3 }],
-  ['glows', { word: 'glows', phonemes: ['g', 'l', 'oh', 'z'] }]
+  ['glows', { word: 'glows', phonemes: ['g', 'l', 'oh', 'z'] }],
+  ...[
+    ['a', 'schwa', true],
+    ['after', 'ae f t er', true],
+    ['all', 'ah l', true],
+    ['at', 'ae t', true],
+    ['beneath', 'b ih n ee th', true],
+    ['beyond', 'b ih y ah n d', true],
+    ['for', 'f er', true],
+    ['in', 'ih n', true],
+    ['is', 'ih z', true],
+    ['let', 'l eh t', true],
+    ['we', 'w ee', true],
+    ['sleeps', 's l ee p s'],
+    ['waits', 'w ay t s'],
+    ['listens', 'l ih s schwa n z'],
+    ['breathes', 'b r ee dh z'],
+    ['remembers', 'r ih m eh m b er z', false, 3],
+    ['listen', 'l ih s schwa n'],
+    ['wait', 'w ay t'],
+    ['keep', 'k ee p'],
+    ['close', 'k l oh s'],
+    ['safe', 's ay f'],
+    ['stars', 's t ah r z'],
+    ['embers', 'eh m b er z'],
+    ['sparks', 's p ah r k s'],
+    ['shadows', 'sh ae d oh z'],
+    ['lanterns', 'l ae n t er n z'],
+    ['linger', 'l ih ng g er'],
+    ['fade', 'f ay d'],
+    ['gather', 'g ae dh er'],
+    ['lingers', 'l ih ng g er z'],
+    ['faint', 'f ay n t'],
+    ['distant', 'd ih s t schwa n t'],
+    ['hidden', 'h ih d schwa n'],
+    ['quiet', 'k w eye schwa t'],
+    ['settle', 's eh t schwa l'],
+    ['pass', 'p ae s'],
+    ['tonight', 't schwa n eye t', false, 3],
+    ['somewhere', 's uh m w eh r'],
+    ['nothing', 'n uh th ih ng'],
+    ['same', 's ay m'],
+    ['still', 's t ih l'],
+    ['know', 'n oh'],
+    ['together', 't schwa g eh dh er', false, 3]
+  ].map(([word, phonemes, light, stressedVowel]) => [
+    word, { word, phonemes: phonemes.split(' '), light, stressedVowel }
+  ])
 ]);
+
+const lyricSubjects = ['mist', 'rain', 'snow', 'dawn', 'twilight', 'starlight', 'moonlight', 'silence', 'time'];
+const lyricObjects = ['horizon', 'tide', 'stream', 'lake', 'night', 'sky', 'moon', 'shore', 'shadow', 'dream'];
+const lyricVerbs = ['drifts', 'rises', 'falls', 'stays', 'returns', 'glows'];
+const lyricLights = ['stars', 'embers', 'sparks', 'shadows', 'lanterns'];
+const lyricLightVerbs = ['linger', 'fade', 'gather'];
+const lyricSounds = ['heartbeat', 'whisper', 'footfall', 'echo', 'pulse', 'melody', 'murmur', 'rhythm', 'birdsong', 'song'];
+
+// Each slot holds either a fixed word or interchangeable words that fit that line.
+const lyricTemplates = [
+  [lyricSubjects, lyricVerbs],
+  [['follow', 'remember', 'seek', 'hear', 'hold', 'trust'], 'the', lyricObjects],
+  ['the', lyricSubjects, lyricVerbs, ['softly', 'slowly', 'here', 'again']],
+  ['the', [...lyricSubjects.slice(0, -1), ...lyricObjects], lyricVerbs, 'with', 'time'],
+  ['the', lyricSubjects, lyricVerbs, 'past', 'the', lyricObjects],
+  [lyricLights, lyricLightVerbs],
+  [lyricLights, lyricLightVerbs, ['softly', 'slowly', 'tonight', 'again']],
+  ['the', ['harbor', 'forest', 'coastline', 'canyon', 'hollow', 'desert', 'marsh', 'island', 'woodland', 'headland', 'summit', 'estuary'],
+    ['sleeps', 'waits', 'listens', 'breathes', 'remembers'], 'after',
+    ['dusk', 'dawn', 'midnight', 'twilight', 'sunset', 'nightfall', 'moonrise', 'daybreak']],
+  [['listen', 'wait'], 'for', 'the', lyricSounds, ['beneath', 'beyond', 'in'],
+    ['mist', 'silence', 'moonlight', 'darkness', 'fog', 'rain', 'starlight', 'snow', 'twilight', 'solitude']],
+  ['keep', 'the', ['dream', 'light', 'memory', 'promise', 'ember', 'song', 'hope', 'wonder'], ['close', 'safe']],
+  ['a', ['faint', 'distant', 'hidden', 'quiet'], lyricSounds, ['lingers', 'returns'], ['here', 'tonight']],
+  ['let', 'the', ['mist', 'storm', 'rain', 'snow', 'haze', 'darkness', 'silence'], ['settle', 'pass', 'drift']],
+  [['somewhere', 'here'], 'the', ['rain', 'haze', 'silence', 'light', 'tide', 'undertow'], ['waits', 'rises', 'returns']],
+  ['all', 'we', ['hear', 'know', 'keep'], 'is', ['silence', 'light', 'breath', 'stillness', 'time', 'yearning', 'afterglow']],
+  ['nothing', 'stays', 'still'],
+  ['nothing', 'stays', 'the', 'same'],
+  ['we', ['follow', 'hear', 'seek'], 'the', lyricSounds, ['together', 'again']],
+  ['the', ['sky', 'shore', 'lake', 'horizon'], 'is', 'still', 'at', ['dusk', 'midnight', 'moonrise', 'daybreak']]
+];
 
 function randomLyric() {
   const pick = list => list[Math.floor(Math.random() * list.length)];
   if (Math.random() < 0.16) return [pick(wordBank)];
-  const subject = pick(['mist', 'rain', 'snow', 'dawn', 'twilight', 'starlight', 'moonlight', 'silence', 'time']);
-  const object = pick(['horizon', 'tide', 'stream', 'lake', 'night', 'sky', 'moon', 'shore', 'shadow', 'dream']);
-  const verb = pick(['drifts', 'rises', 'falls', 'stays', 'returns', 'glows']);
-  const action = pick(['follow', 'remember', 'seek', 'hear', 'hold', 'trust']);
-  const manner = pick(['softly', 'slowly', 'here', 'again']);
-  const words = pick([
-    [subject, verb],
-    [action, 'the', object],
-    ['the', subject, verb, manner],
-    ['the', subject === 'time' ? object : subject, verb, 'with', 'time'],
-    ['the', subject, verb, 'past', 'the', object]
-  ]);
-  return words.map(word => sentenceWords.get(word));
+  return pick(lyricTemplates).map(slot => sentenceWords.get(Array.isArray(slot) ? pick(slot) : slot));
 }
 
 const vowelFormants = {
@@ -190,7 +300,7 @@ const vowelFormants = {
   schwa: [470, 1420, 2440], eye: [800, 1200, 2600], ay: [550, 1800, 2700]
 };
 const consonantFormants = {
-  w: [280, 650, 2200], l: [360, 1250, 2650], r: [330, 1150, 1550],
+  w: [280, 650, 2200], y: [280, 2150, 2900], l: [360, 1250, 2650], r: [330, 1150, 1550],
   m: [250, 1000], n: [280, 1600], ng: [250, 2000]
 };
 const stopFrequencies = { b: 800, d: 2300, g: 1500, k: 1700, p: 950, t: 2900 };
@@ -462,7 +572,7 @@ function createSynth(audio, mixOutput, monitor) {
           const bandGain = audio.createGain();
           filter.type = 'bandpass';
           filter.frequency.setValueAtTime(center, at);
-          if (phoneme === 'w' && nextVowel) {
+          if ((phoneme === 'w' || phoneme === 'y') && nextVowel) {
             filter.frequency.linearRampToValueAtTime((center + nextVowel[band]) / 2, endAt);
           }
           if (phoneme === 'eye') {
