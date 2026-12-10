@@ -237,7 +237,34 @@ function paintMountains(ctx, width, horizon, palette, seed, foreground, origin) 
   ctx.putImageData(sprite, 0, 0);
 }
 
-function createTerrainStrip(horizon, palette, seed, terrainIndex, foreground) {
+const terrainProfiles = [
+  { name: 'city waterfront', paint: paintCityBuildings, urban: true },
+  {
+    name: 'forest lake',
+    paint(ctx, width, horizon, palette, seed, foreground, origin) {
+      if (foreground) return paintForest(ctx, width, horizon, palette, seed, origin);
+      paintRidges(ctx, width, horizon, palette, seed, true, origin);
+    }
+  },
+  {
+    name: 'rural river',
+    paint(ctx, width, horizon, palette, seed, foreground, origin) {
+      if (foreground) return paintCountryside(ctx, width, horizon, palette, seed, origin);
+      paintRidges(ctx, width, horizon, palette, seed, false, origin);
+    }
+  },
+  { name: 'mountain lake', paint: paintMountains },
+  { name: 'dune shore', paint: paintDuneShore },
+  { name: 'red-rock canyon', paint: paintRedCanyon },
+  { name: 'glacial fjord', paint: paintGlacialFjord, openWater: true },
+  { name: 'volcanic caldera', paint: paintVolcanicCaldera },
+  { name: 'cypress bayou', paint: paintCypressBayou },
+  { name: 'lighthouse coast', paint: paintLighthouseCoast, openWater: true },
+  { name: 'flooded observatory', paint: paintFloodedObservatory, openWater: true },
+  { name: 'basalt sea stacks', paint: paintBasaltStacks, openWater: true }
+];
+
+function createTerrainStrip(horizon, palette, seed, terrain, foreground) {
   const chunkWidth = 192;
   const cache = new Map();
 
@@ -254,18 +281,7 @@ function createTerrainStrip(horizon, palette, seed, terrainIndex, foreground) {
       if (!cache.has(index)) {
         const sprite = cityLayer(chunkWidth, horizon + 4);
         const ctx = sprite.getContext('2d');
-        let windows = [];
-        if (terrainIndex === 0) {
-          windows = paintCityBuildings(ctx, chunkWidth, horizon, palette, seed, foreground, origin);
-        } else if (terrainIndex === 3) {
-          paintMountains(ctx, chunkWidth, horizon, palette, seed, foreground, origin);
-        } else if (!foreground) {
-          paintRidges(ctx, chunkWidth, horizon, palette, seed, terrainIndex === 1, origin);
-        } else if (terrainIndex === 1) {
-          paintForest(ctx, chunkWidth, horizon, palette, seed, origin);
-        } else {
-          windows = paintCountryside(ctx, chunkWidth, horizon, palette, seed, origin);
-        }
+        const windows = terrain.paint(ctx, chunkWidth, horizon, palette, seed, foreground, origin) ?? [];
         cache.set(index, { sprite, windows });
       }
       visible.push({ ...cache.get(index), left: origin - offset });

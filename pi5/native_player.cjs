@@ -26,7 +26,7 @@ const shared = vm.createContext({
   Float32Array, Uint8Array, Uint8ClampedArray, setTimeout, clearTimeout
 });
 const publicDirectory = process.argv[2] ?? path.join(__dirname, '../public');
-for (const name of ['signal-city', 'signal-weather', 'signal-terrain', 'signal-moon', 'signal-flock',
+for (const name of ['signal-city', 'signal-weather', 'signal-landscapes', 'signal-terrain', 'signal-moon', 'signal-flock',
   'visualizer', 'synth', 'song-player']) {
   const filename = path.join(publicDirectory, `${name}.js`);
   vm.runInContext(fs.readFileSync(filename, 'utf8'), shared, { filename });
