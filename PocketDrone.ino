@@ -3,26 +3,23 @@
 #include <pico/rand.h>
 #include <math.h>
 #include <algorithm>
+#include "PicoVoice.h"
+#include "PicoSound.h"
+
+using pocket_sound::rate;
+using pocket_sound::Osc;
 
 I2S audio(OUTPUT);
-constexpr int rate = 32000;
 constexpr int button = 15;
-int16_t waves[4][1024];
-struct Osc {
-  uint32_t phase = 0, step = 0;
-  uint8_t shape = 0;
-  void tune(float hz) { step = uint32_t(hz * (4294967296.0 / rate)); }
-  int sample() { phase += step; return waves[shape][phase >> 22]; }
-  int softSample() {
-    int tone = sample();
-    return (3 * waves[0][phase >> 22] + tone) / 4;
-  }
-};
-Osc droneTones[3], droneSwells[3], kickDrum, snareA, snareB, hatA, hatB, hatC;
+pocket_voice::Voice<rate> singer(pocket_sound::waves[0]);
+pocket_sound::Drums kit;
+pocket_sound::Space space;
+Osc droneTones[3], droneSwells[3], padA, padB;
 uint32_t beat, beatRemaining = 0;
+uint32_t framesPerBar, barFrame;
+int swing;
 uint32_t framesUntilSongChange;
-uint32_t kickEnvelope = 0, snareEnvelope = 0, hatEnvelope = 0;
-uint32_t kickLength, snareLength;
+uint32_t framesUntilLyric;
 struct TimeSignature {
   uint8_t numerator, denominator;
   uint16_t pulses;
@@ -39,7 +36,6 @@ constexpr TimeSignature timeSignatures[] = {
 const TimeSignature *meter;
 uint8_t stepsPerBar;
 int tonic, bpm;
-int kickNote, snareNoteA, snareNoteB, hatNoteA, hatNoteB, hatNoteC;
 struct Scale {
   uint8_t size;
   uint8_t notes[7];
@@ -76,15 +72,17 @@ struct PhraseNote {
   uint8_t spacing;  // Zero means a rest.
 };
 
-struct DrumBar {
+struct Bar {
   uint16_t kicks, snares, hats;
+  uint8_t third, fifth;
   void randomize();
+  void harmonize(uint8_t degree);
 };
 
 struct Motif {
   uint8_t length;
   PhraseNote lead[maxMotifSteps], bass[maxMotifSteps];
-  DrumBar drums[maxMotifBars];
+  Bar measures[maxMotifBars];
   void randomize(int start);
 };
 
@@ -111,7 +109,27 @@ struct MelodyVoice {
 };
 MelodyVoice lead, bass;
 
-void DrumBar::randomize() {
+void Bar::harmonize(uint8_t degree) {
+  const int root = scale->notes[degree];
+  auto closest = [root](int target, int avoid) {
+    int best = 24;
+    uint8_t selected = 0;
+    for (uint8_t i = 0; i < scale->size; ++i) {
+      const int interval = (scale->notes[i] + 12 - root) % 12;
+      const int distance = abs(2 * interval - target);
+      if (abs(interval - avoid) >= 2 && distance < best) {
+        selected = i;
+        best = distance;
+      }
+    }
+    return selected;
+  };
+  // Half-semitone units give major and minor thirds equal weight.
+  third = closest(7, -12);
+  fifth = closest(14, (scale->notes[third] + 12 - root) % 12);
+}
+
+void Bar::randomize() {
   kicks = snares = hats = 0;
   for (int step = 0; step < stepsPerBar; ++step) {
     const uint16_t bit = 1u << step;
@@ -159,7 +177,8 @@ void Motif::randomize(int start) {
       degrees[i] = degrees[i - answer];
     } else {
       const int jump = 1 + (random(100) < 30) + (random(100) < 14);
-      const int next = degrees[i - 1] + jump * (random(100) < 63 ? direction : -direction);
+      int next = degrees[i - 1] + jump * (random(100) < 63 ? direction : -direction);
+      if (next < 0 || next >= scale->size) next = 2 * degrees[i - 1] - next;
       degrees[i] = constrain(next, 0, scale->size - 1);
     }
   }
@@ -187,14 +206,19 @@ void Motif::randomize(int start) {
     bassPositions[bassCount++] = downbeat;
     if (pulse > 2 && random(100) < 30) bassPositions[bassCount++] = downbeat + pulse - 1;
     bassPositions[bassCount++] = downbeat + pulse;
-    drums[bar].randomize();
+    measures[bar].randomize();
   }
   int melodyIndex = 0;
   for (int i = 0; i < bassCount; ++i) {
     const int step = bassPositions[i];
     while (melodyIndex + 1 < count && positions[melodyIndex + 1] <= step) ++melodyIndex;
     const int end = i + 1 < bassCount ? bassPositions[i + 1] : length;
-    bass[step] = {degrees[melodyIndex], uint8_t(end - step)};
+    Bar &bar = measures[step / stepsPerBar];
+    const int position = step % stepsPerBar;
+    uint8_t degree = degrees[melodyIndex];
+    if (!position) bar.harmonize(degree);
+    else if ((meter->pulses >> position) & 1) degree = bar.fifth;
+    bass[step] = {degree, uint8_t(end - step)};
   }
 }
 
@@ -259,29 +283,54 @@ int MelodyVoice::sample(uint32_t attackLength) {
   int attack = int(min(attackLength, duration - remaining) * peak / attackLength);
   int decay = int(remaining * 256 / duration);
   --remaining;
-  return osc.sample() * attack / 256 * decay / 256 * decay / 256;
+  return osc.sample() * attack / 256 * decay / 256 * (128 + decay / 2) / 256;
 }
 
-void playSongStep() {
+void playSongStep(bool allowLyrics) {
   const Section &section = sections[sectionIndex];
   const Motif &motif = motifs[section.motif];
-  const DrumBar &bar = motif.drums[sectionStep / stepsPerBar];
-  const uint16_t bit = 1u << (sectionStep % stepsPerBar);
-  const uint32_t stepLength = beat / 2;
-  if (bar.kicks & bit) kickEnvelope = kickLength;
-  if (bar.snares & bit) snareEnvelope = snareLength;
-  if (bar.hats & bit) hatEnvelope = rate * 35 / 1000;
+  const Bar &bar = motif.measures[sectionStep / stepsPerBar];
+  const int position = sectionStep % stepsPerBar;
+  const uint16_t bit = 1u << position;
+  const bool pulse = meter->pulses & bit;
+  const bool stripped = section.motif == 0 && sectionIndex > 0 && sectionIndex + 1 < sectionCount;
+  const bool kick = stripped ? position == 0 : (bar.kicks & bit) != 0;
+  const bool snare = !stripped && (bar.snares & bit);
+  const bool hat = (bar.hats & bit) && (!stripped || sectionStep >= stepsPerBar);
+  kit.trigger(kick, snare, hat, pulse, !position);
+  if (!position) {
+    barFrame = 0;
+    padA.tune(hz(tonic + 12 + scale->notes[bar.third]) * 0.997116f);
+    padB.tune(hz(tonic + 12 + scale->notes[bar.fifth]) * 1.002892f);
+  }
+  const int offset = position % 2 ? -swing : swing;
+  beatRemaining = int(beat / 2) + offset;
+  auto span = [offset](int spacing) {
+    return uint32_t(int(beat / 2) * spacing + (spacing % 2 ? offset : 0)) * 15 / 16;
+  };
 
   const PhraseNote &leadNote = motif.lead[sectionStep];
+  const int octave = tonic + 12 * section.octave < 55 ? section.octave + 1 : section.octave;
   if (leadNote.spacing) {
-    lead.playNote(leadNote.degree, section.octave,
-                  min(uint32_t(rate * 7 / 10), stepLength * leadNote.spacing * 7 / 8));
-  } else if (sectionStep == section.fillStep && ((bar.kicks | bar.snares) & bit)) {
-    lead.playNote(section.fillDegree, section.octave, stepLength * 3 / 4, 174);
+    const int note = tonic + octave * 12 + scale->notes[leadNote.degree];
+    const int peak = (pulse ? 256 : 195) - max(0, note - 72) * 4;
+    lead.playNote(leadNote.degree, octave, min(uint32_t(rate * 6 / 5), span(leadNote.spacing)), peak);
+  } else if (sectionStep == section.fillStep && (kick || snare)) {
+    lead.playNote(section.fillDegree, octave, beatRemaining * 3 / 4, 160);
   }
   const PhraseNote &bassNote = motif.bass[sectionStep];
   if (bassNote.spacing) {
-    bass.playNote(bassNote.degree, 0, min(uint32_t(rate * 105 / 100), stepLength * bassNote.spacing * 7 / 8));
+    bass.playNote(bassNote.degree, 0, min(uint32_t(rate * 3 / 2), span(bassNote.spacing)), position ? 195 : 256);
+  }
+
+  if (allowLyrics && !framesUntilLyric && !singer.active() && pulse) {
+    uint8_t degrees[maxLeadNotes];
+    uint8_t count = 0;
+    for (uint8_t step = 0; step < motif.length; ++step) {
+      if (motif.lead[step].spacing) degrees[count++] = motif.lead[step].degree;
+    }
+    const uint32_t duration = singer.start(beat, bpm >= 168, tonic, scale->notes, degrees, count, get_rand_32());
+    framesUntilLyric = max(uint32_t(random(18, 31) * rate), duration + rate * 13 / 2);
   }
 
   if (++sectionStep == motif.length) {
@@ -304,9 +353,9 @@ void newScene() {
   meter = &timeSignatures[meterIndex];
   stepsPerBar = meter->numerator * 8 / meter->denominator;
   beat = rate * 60 / bpm;
-  kickLength = min(uint32_t(rate / 5), beat / 2);
-  snareLength = min(uint32_t(rate * 16 / 100), beat / 2);
-  kickEnvelope = snareEnvelope = hatEnvelope = 0;
+  space.reset(beat);
+  padA.shape = 1;
+  padB.shape = 2;
   uint8_t colorTones[7];
   int colorCount = 0;
   for (int degree = 1; degree < scale->size; ++degree) {
@@ -319,56 +368,128 @@ void newScene() {
   const int swellRange[] = {52, 48, 40};
   const float fasterTempoBias = 1.0f + (bpm - 48) / 46.0f;
   for (int i = 0; i < 3; ++i) {
-    droneTones[i].tune(hz(tonic + intervals[i]));
-    droneTones[i].shape = random(4);
+    constexpr float detune[] = {1.0f, 0.997692f, 1.002892f};
+    droneTones[i].tune(hz(tonic + intervals[i]) * detune[i]);
+    droneTones[i].shape = 1 + random(4);
     float variation = random(1000) / 1000.0f;
     int swellSeconds = minimumSwell[i] + int(swellRange[i] * powf(variation, fasterTempoBias));
     droneSwells[i].tune(1.0f / swellSeconds);
     droneSwells[i].phase = uint32_t(random(65536)) << 16;
   }
-  kickNote = random(48, 97);
-  snareNoteA = random(120, 221); snareNoteB = random(230, 361);
-  hatNoteA = random(4600, 6201); hatNoteB = random(6500, 8101); hatNoteC = random(8400, 10001);
-  kickDrum.tune(kickNote);
-  snareA.tune(snareNoteA); snareB.tune(snareNoteB);
-  hatA.tune(hatNoteA); hatB.tune(hatNoteB); hatC.tune(hatNoteC);
-  lead.reset(tonic, random(4));
-  bass.reset(30 + (tonic - 30) % 12, random(2));
+  kit.reset(beat);
+  lead.reset(tonic, 1 + random(4));
+  bass.reset(29 + (tonic - 29) % 12, 1 + random(2));
   randomizeSong();
+  swing = meter->denominator == 4 ? beat / 2 * random(5, 12) / 100 : 0;
+  singer.stop();
+  framesUntilLyric = random(6 * rate, 20 * rate + 1);
   uint32_t firstPassSteps = 0;
   for (int i = 0; i < sectionCount; ++i) firstPassSteps += motifs[sections[i].motif].length;
-  const uint32_t framesPerBar = stepsPerBar * (beat / 2);
+  framesPerBar = stepsPerBar * (beat / 2);
   const uint32_t earliestBar = max(firstPassSteps / stepsPerBar, (300 * rate + framesPerBar - 1) / framesPerBar);
   const uint32_t latestBar = 900 * rate / framesPerBar;
   framesUntilSongChange = random(earliestBar, latestBar + 1) * framesPerBar;
   beatRemaining = 0;
 }
 
-bool pressed() {
-  static bool previous = HIGH, stable = HIGH;
-  static uint32_t changed;
-  bool reading = digitalRead(button);
-  if (previous != reading) { previous = reading; changed = millis(); }
-  if (stable == reading || millis() - changed < 25) return false;
-  stable = reading;
-  return stable == LOW;
-}
+enum class ButtonEvent { None, Tap, Pause, Resume };
+
+struct PlaybackButton {
+  ButtonEvent update(uint32_t now, bool paused) {
+    constexpr uint32_t debounceMs = 25;
+    constexpr uint32_t holdMs = 700;
+    // Reading BOOTSEL briefly pauses flash access, so poll outside the sample loop.
+    if (now - lastPoll >= 8) {
+      lastPoll = now;
+      const bool down = digitalRead(button) == LOW || BOOTSEL;
+      if (down != reading) {
+        reading = down;
+        changed = now;
+      }
+      if (reading != pressed && now - changed >= debounceMs) {
+        pressed = reading;
+        if (pressed) {
+          holdStarted = now;
+          consumed = paused;
+          if (paused) return ButtonEvent::Resume;
+        } else if (!consumed) {
+          return ButtonEvent::Tap;
+        }
+      }
+    }
+    if (pressed && reading && !consumed && now - holdStarted >= holdMs) {
+      consumed = true;
+      return ButtonEvent::Pause;
+    }
+    return ButtonEvent::None;
+  }
+
+  bool isDown() const { return pressed || reading; }
+
+ private:
+  uint32_t lastPoll = 0, changed = 0, holdStarted = 0;
+  bool reading = false, pressed = false, consumed = false;
+};
+
+enum class TapAction { None, Randomize, Louder, Quieter };
+
+struct TapSequence {
+  TapAction update(bool tap, uint32_t now) {
+    constexpr uint32_t quickTapMs = 320;
+    constexpr uint32_t tapTimeoutMs = 1500;
+    const uint32_t interval = now - lastTap;
+    if (waiting && interval >= tapTimeoutMs) {
+      const auto result = adjustedVolume ? TapAction::None : TapAction::Randomize;
+      waiting = tap;
+      adjustedVolume = false;
+      if (tap) lastTap = now;
+      return result;
+    }
+    if (!tap) return TapAction::None;
+    lastTap = now;
+    if (!waiting) {
+      waiting = true;
+      return TapAction::None;
+    }
+    adjustedVolume = true;
+    return interval <= quickTapMs ? TapAction::Louder : TapAction::Quieter;
+  }
+
+ private:
+  uint32_t lastTap = 0;
+  bool waiting = false, adjustedVolume = false;
+};
+
+constexpr int volumeScale = 1024;
+constexpr int volumeLevel(int percent) { return percent * percent * volumeScale / 10000; }
+
+struct VolumeBeep {
+  void play(bool louder, int gain) {
+    tone.tune(louder ? 1047.0f : 330.0f);
+    tone.phase = 0;
+    remaining = duration;
+    level = gain;
+  }
+
+  int sample() {
+    if (!remaining) return 0;
+    const int envelope = min(ramp, min(duration - remaining, remaining - 1));
+    --remaining;
+    return (tone.sample() / 12) * envelope * level / (ramp * volumeScale);
+  }
+
+ private:
+  static constexpr int duration = rate * 80 / 1000;
+  static constexpr int ramp = rate * 8 / 1000;
+  Osc tone;
+  int remaining = 0, level = 0;
+};
 
 void setup() {
   pinMode(button, INPUT_PULLUP);
   pinMode(22, OUTPUT);
   digitalWrite(22, LOW);
-  for (int i = 0; i < 1024; i++) {
-    float phase = float(i) / 1024.0f;
-    float sine = sinf(phase * TWO_PI);
-    float triangle = 1.0f - 4.0f * fabsf(phase - 0.5f);
-    float saw = 2.0f * phase - 1.0f;
-    float square = phase < 0.5f ? 1.0f : -1.0f;
-    waves[0][i] = lroundf(32767 * sine);
-    waves[1][i] = lroundf(32767 * triangle);
-    waves[2][i] = lroundf(32767 * saw);
-    waves[3][i] = lroundf(32767 * square);
-  }
+  pocket_sound::buildWaves();
   randomSeed(get_rand_32() | 1u);
   newScene();
   audio.setBCLK(10);  // Word select follows on GP11.
@@ -380,49 +501,79 @@ void setup() {
 
 void loop() {
   static int gain = 0;
+  static int volume = 80;
+  static int outputGain = volumeLevel(80), targetGain = volumeLevel(80);
   static uint8_t gainDivider = 0;
   static uint8_t fadeInterval = 32;
-  static bool changing = false;
-  if (pressed()) {
+  static bool changing = false, paused = false;
+  static PlaybackButton playbackButton;
+  static TapSequence taps;
+  static VolumeBeep volumeBeep;
+  const uint32_t now = millis();
+  const auto event = playbackButton.update(now, paused);
+  if (event == ButtonEvent::Pause || event == ButtonEvent::Resume) {
+    paused = event == ButtonEvent::Pause;
+    taps = {};
+  }
+  // Let an in-progress press resolve before committing a pending single tap.
+  const auto action = !paused && !playbackButton.isDown()
+      ? taps.update(event == ButtonEvent::Tap, now) : TapAction::None;
+  if (action == TapAction::Randomize) {
     fadeInterval = 32;
     changing = true;
+  } else if (action == TapAction::Louder || action == TapAction::Quieter) {
+    const bool louder = action == TapAction::Louder;
+    const int newVolume = constrain(volume + (louder ? 10 : -10), 0, 100);
+    if (newVolume != volume) {
+      const int newGain = volumeLevel(newVolume);
+      // The cue stays audible at the previous level when the new level is mute.
+      volumeBeep.play(louder, max(targetGain, newGain));
+      volume = newVolume;
+      targetGain = newGain;
+    }
   }
+  const int wantedGain = paused ? 0 : targetGain;
   for (int i = 0; i < 64; i++) {
-    if (++gainDivider >= fadeInterval) {
+    if (outputGain != wantedGain) outputGain += outputGain < wantedGain ? 1 : -1;
+    if (paused && outputGain == 0) {
+      audio.write16(0, 0);
+      continue;
+    }
+    if (!paused && ++gainDivider >= fadeInterval) {
       gainDivider = 0;
       if (changing && --gain <= 0) { gain = 0; newScene(); changing = false; }
       else if (!changing && gain < 2048) ++gain;
     }
     if (framesUntilSongChange) --framesUntilSongChange;
+    if (framesUntilLyric) --framesUntilLyric;
     if (!beatRemaining) {
-      if (!changing && !framesUntilSongChange && sectionStep % stepsPerBar == 0) {
+      if (!paused && !changing && !framesUntilSongChange && sectionStep % stepsPerBar == 0) {
         fadeInterval = 56;
         changing = true;
       }
-      playSongStep();
-      beatRemaining = beat / 2;
+      playSongStep(!changing && !paused);
     }
-    constexpr int droneLevels[] = {18, 12, 8};
+    constexpr int droneLevels[] = {24, 18, 13};
     int drone = 0;
     for (int layer = 0; layer < 3; ++layer) {
       const int breath = 48 + (32768 + droneSwells[layer].sample()) * 208 / 65536;
-      drone += droneTones[layer].softSample() * breath * droneLevels[layer] / (256 * 1024);
+      drone += droneTones[layer].sample() * breath * droneLevels[layer] / (256 * 1024);
     }
-    int drums = 0;
-    if (kickEnvelope) {
-      drums += kickDrum.sample() * int(kickEnvelope) / int(kickLength) / 5;
-      --kickEnvelope;
-    }
-    if (snareEnvelope) {
-      drums += (snareA.sample() + snareB.sample()) * int(snareEnvelope) / int(snareLength) / 16;
-      --snareEnvelope;
-    }
-    if (hatEnvelope) {
-      drums += (hatA.sample() + hatB.sample() + hatC.sample()) * int(hatEnvelope) / int(rate * 35 / 1000) / 40;
-      --hatEnvelope;
-    }
-    int16_t out = (drone + lead.sample(256) / 32 + bass.sample(512) / 18 + drums * 72 / 100) * gain / 2048;
-    audio.write16(out, out);
+    const int swell = min(barFrame, framesPerBar - barFrame) * 512 / framesPerBar;
+    ++barFrame;
+    const int padLevel = swell * (512 - swell) / 256;
+    const int a = padA.sample() * padLevel / (256 * 46);
+    const int b = padB.sample() * padLevel / (256 * 46);
+    const int melody = lead.sample(384) / 20;
+    const int voice = singer.sample();
+    const int dry = drone + melody + bass.sample(512) / 15 + kit.sample() + voice;
+    int left = dry + a + b / 2;
+    int right = dry + b + a / 2;
+    space.process(melody, (a + b + voice) / 3, left, right);
+    const int combinedGain = gain * outputGain / volumeScale;
+    const int cue = volumeBeep.sample();
+    audio.write16(constrain(left * combinedGain / 2048 + cue, -32768, 32767),
+                  constrain(right * combinedGain / 2048 + cue, -32768, 32767));
     --beatRemaining;
   }
 }

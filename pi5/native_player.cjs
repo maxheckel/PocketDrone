@@ -161,6 +161,19 @@ async function main() {
   }
 
   await setPlaying(true);
+  // Finished Web Audio nodes keep native render resources until Node collects their wrappers.
+  // Reclaim them in small batches so an old graph does not consume the audio callback's budget.
+  const collect = globalThis.gc;
+  let collectionPending = false;
+  const audioCleanup = collect && setInterval(async () => {
+    if (!playing || collectionPending) return;
+    collectionPending = true;
+    try {
+      await collect({ type: 'major', execution: 'async' });
+    } finally {
+      collectionPending = false;
+    }
+  }, 5000);
   const input = readline.createInterface({ input: process.stdin, terminal: false });
   let controls = Promise.resolve();
   input.on('line', button => {
@@ -199,6 +212,7 @@ async function main() {
 
   input.on('close', async () => {
     clearInterval(frames);
+    clearInterval(audioCleanup);
     player.setPlaying(false);
     await controls;
     await audio.close();

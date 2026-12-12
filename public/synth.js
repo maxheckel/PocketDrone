@@ -309,6 +309,24 @@ function supportTone(scale) {
   return [7, 8, 5, 6].find(interval => scale.notes.includes(interval)) ?? scale.notes[scale.notes.length - 1];
 }
 
+function harmony(scale, degree) {
+  const intervals = scale.notes.map(note => (note + 12 - scale.notes[degree]) % 12);
+  function closest(target, avoid = -12) {
+    let best = Infinity;
+    let selected = 0;
+    intervals.forEach((interval, index) => {
+      const distance = Math.abs(interval - target);
+      if (Math.abs(interval - avoid) >= 2 && distance < best) {
+        best = distance;
+        selected = index;
+      }
+    });
+    return selected;
+  }
+  const third = closest(3.5);
+  return [third, closest(7, intervals[third])];
+}
+
 function phraseNotes(positions, degrees, length) {
   const notes = new Array(length);
   positions.forEach((step, index) => {
@@ -341,7 +359,9 @@ function randomMotif(start, scale, meter, stepsPerBar, bpm) {
       degrees.push(degrees[note - answer]);
     } else {
       const jump = 1 + Number(Math.random() < 0.3) + Number(Math.random() < 0.14);
-      const next = degrees[note - 1] + jump * (Math.random() < 0.63 ? direction : -direction);
+      const previous = degrees[note - 1];
+      let next = previous + jump * (Math.random() < 0.63 ? direction : -direction);
+      if (next < 0 || next >= scale.notes.length) next = 2 * previous - next;
       degrees.push(Math.max(0, Math.min(scale.notes.length - 1, next)));
     }
   }
@@ -356,9 +376,14 @@ function randomMotif(start, scale, meter, stepsPerBar, bpm) {
     bassPositions.push(downbeat + pulse);
   }
   let melodyIndex = 0;
+  const chords = [];
   const bassDegrees = bassPositions.map(step => {
     while ((positions[melodyIndex + 1] ?? length) <= step) melodyIndex++;
-    return degrees[melodyIndex];
+    const degree = degrees[melodyIndex];
+    const position = step % stepsPerBar;
+    if (position === 0) chords.push(harmony(scale, degree));
+    else if (meter.pulses.includes(position)) return chords[chords.length - 1][1];
+    return degree;
   });
   const lead = phraseNotes(positions, degrees, length);
   for (const step of positions) {
@@ -368,6 +393,7 @@ function randomMotif(start, scale, meter, stepsPerBar, bpm) {
   return {
     length,
     lead,
+    chords,
     bass: phraseNotes(bassPositions, bassDegrees, length),
     drums: Array.from({ length: bars }, () => randomDrumBar(meter, stepsPerBar))
   };
@@ -386,6 +412,7 @@ function arrangeMotifs(motifs, octave, degreeCount) {
     const shift = octave === 1 ? 1 : octave === 3 ? -1 : Math.random() < 0.5 ? -1 : 1;
     return {
       motif,
+      stripped: motif === theme && index > 0 && index <= middle.length,
       octave: index > 0 && Math.random() < 0.28 ? octave + shift : octave,
       fillStep: Math.random() < 0.55 ? motif.length - 1 - Math.floor(Math.random() * 2) : -1,
       fillDegree: Math.floor(Math.random() * degreeCount)
@@ -404,7 +431,8 @@ function randomDrone(bpm, scale) {
     shape: waveformNames[Math.floor(Math.random() * waveformNames.length)],
     period: [24, 20, 18][index] + Math.floor([52, 48, 40][index] * Math.random() ** tempoBias),
     phase: Math.random(),
-    level: [18, 12, 8][index] / 1024
+    detune: [0, -4, 5][index],
+    level: [24, 18, 13][index] / 1024
   }));
 }
 
@@ -427,11 +455,12 @@ function randomScene(previous, nextBeatAt) {
   return {
     tonic, scale, bpm, leadShape, meter, stepsPerBar,
     drone: randomDrone(bpm, scale),
-    lead: { rootNote: tonic, shape: leadShape, peak: 0.055, attack: 0.025 },
-    bass: { rootNote: 30 + (tonic - 30) % 12, shape: Math.random() < 0.5 ? 'sine' : 'triangle',
-      peak: 0.062, attack: 0.016 },
+    lead: { rootNote: tonic, shape: leadShape, peak: 0.05, attack: 0.012 },
+    bass: { rootNote: 29 + (tonic - 29) % 12, shape: Math.random() < 0.5 ? 'sine' : 'triangle',
+      peak: 1 / 15, attack: 0.016 },
     song: { motifs, octave, sections: arrangeMotifs(motifs, octave, scale.notes.length), section: 0, step: 0 },
     drumSet: randomDrumSet(),
+    swing: meter.denominator === 4 ? 0.05 + Math.random() * 0.06 : 0,
     nextBeatAt,
     nextWordAt: nextBeatAt + stepsPerBar * 60 / bpm // Two full bars of eighth notes.
   };
@@ -490,11 +519,93 @@ function randomDrumBar(meter, stepsPerBar) {
   return { kicks, snares, hats };
 }
 
+const sourcesWaitingToEnd = new WeakMap();
+
+function whenSourceEnds(source, cleanup) {
+  const audio = source.context;
+  let sources = sourcesWaitingToEnd.get(audio);
+  if (!sources) {
+    sources = new Set();
+    sourcesWaitingToEnd.set(audio, sources);
+  }
+  // Node's audio binding only keeps a weak reference to the source for the ended event.
+  sources.add(source);
+  source.onended = () => {
+    source.onended = null;
+    sources.delete(source);
+    cleanup();
+  };
+}
+
+// Keep the cost independent of the length of the tail, including during crossfades.
+function createSpace(audio, output) {
+  const input = audio.createGain();
+  const feedback = [];
+  function reflection(delayTime, pan, level, decay, cutoff) {
+    const line = audio.createDelay(1);
+    const filter = audio.createBiquadFilter();
+    const repeat = audio.createGain();
+    const wet = audio.createGain();
+    const stereo = audio.createStereoPanner();
+    line.delayTime.value = delayTime;
+    filter.frequency.value = cutoff;
+    filter.Q.value = -3;
+    repeat.gain.value = decay;
+    wet.gain.value = level;
+    stereo.pan.value = pan;
+    input.connect(line);
+    line.connect(filter);
+    filter.connect(repeat);
+    repeat.connect(line);
+    feedback.push(repeat);
+    filter.connect(wet);
+    wet.connect(stereo);
+    stereo.connect(output);
+  }
+  return {
+    input,
+    start(bpm) {
+      const beat = (bpm < 80 ? 30 : 60) / bpm;
+      reflection(beat * 0.75, -0.69, 0.26, 0.29, 2400);
+      reflection(beat * 1.25, 0.69, 0.26, 0.29, 2100);
+      reflection(0.043, -0.46, 0.19, 0.59, 3100);
+      reflection(0.067, 0.46, 0.19, 0.55, 2700);
+    },
+    stop() {
+      input.disconnect();
+      for (const repeat of feedback) repeat.disconnect();
+    }
+  };
+}
+
 function createSynth(audio, mixOutput, monitor) {
+  const timbres = {};
+  const harmonics = {
+    sine: [1, 0.15, 0, 0.07, 0], triangle: [1, 0, -0.19, 0, 0.04],
+    sawtooth: [1, 0.31, 0.14, 0.06, 0], square: [1, 0, 0.30, 0, 0.08]
+  };
+  for (const [shape, partials] of Object.entries(harmonics)) {
+    timbres[shape] = audio.createPeriodicWave(new Float32Array(6), new Float32Array([0, ...partials]));
+  }
+  const space = createSpace(audio, mixOutput);
+  const ambience = audio.createGain();
+  ambience.gain.value = 0.28;
+  ambience.connect(space.input);
   const drumOutput = audio.createGain();
   drumOutput.gain.value = 0.72;
   drumOutput.connect(mixOutput);
   let noiseBuffer;
+
+  function noiseSource() {
+    if (!noiseBuffer) {
+      noiseBuffer = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
+      const samples = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = 2 * Math.random() - 1;
+    }
+    const source = audio.createBufferSource();
+    source.buffer = noiseBuffer;
+    return source;
+  }
 
   function singLyric(scene, when, beatLength) {
     const words = randomLyric();
@@ -508,13 +619,14 @@ function createSynth(audio, mixOutput, monitor) {
       return wordIndex ? [{}, ...phonemes] : phonemes;
     });
     const lyricGain = audio.createGain();
-    lyricGain.gain.value = 0.27;
+    lyricGain.gain.value = 0.21;
     lyricGain.connect(mixOutput);
+    lyricGain.connect(ambience);
     const voicePresence = audio.createBiquadFilter();
     voicePresence.type = 'peaking';
     voicePresence.frequency.value = 1700;
     voicePresence.Q.value = 1;
-    voicePresence.gain.value = 2.5;
+    voicePresence.gain.value = 1.5;
     voicePresence.connect(lyricGain);
     // Hold the important vowels while keeping the consonants on the beat grid.
     const stepsPerBeat = words.length >= 4 ? 12 : 8;
@@ -536,21 +648,28 @@ function createSynth(audio, mixOutput, monitor) {
       const duration = phonemeSteps * stepLength;
       elapsedSteps += phonemeSteps;
 
-      const source = audio.createOscillator();
+      const source = formants ? audio.createOscillator() : noiseSource();
       const envelope = audio.createGain();
       const nextVowel = vowelFormants[sounds[soundIndex + 1]?.phoneme];
-      source.type = formants ? 'sawtooth' : breath ? 'triangle' : 'square';
       let consonantFrequency = stopFrequency || 1600;
       if (breath) consonantFrequency = 530;
       if (fricative) consonantFrequency = (phoneme === 'dh' ? 1900 : buzz ? 3100 : 4200) + Math.random() * 650;
-      source.frequency.value = formants ? pitch : consonantFrequency;
-      let peak = vowel ? 0.32 : formants ? 0.23 : fricative ? 0.14 : 0.13;
-      if (breath) peak = 0.035;
-      if (buzz) peak = 0.1;
+      if (formants) {
+        source.type = 'sawtooth';
+        source.frequency.value = pitch;
+      }
+      let peak = vowel ? 0.32 : formants ? 0.23 : fricative ? 0.085 : 0.11;
+      if (breath) peak = 0.1;
+      if (buzz) peak = 0.075;
       if (stressed) peak = 0.35;
       if (light) peak *= 0.67;
-      const onsetAt = at + (stopFrequency && index > 0 ? duration * 0.3 : 0);
-      const endAt = at + duration;
+      // Keep the vowel on the grid and place a short burst of air against it.
+      const burst = stopFrequency ? 0.055 : 0.125;
+      const initial = index === 0 || nextVowel;
+      const skip = formants ? 0 : Math.max(0, duration - burst);
+      const onsetAt = at + (initial ? skip : 0);
+      const endAt = at + duration - (initial ? 0 : skip);
+      const sounding = endAt - onsetAt;
       if (vowel && stressed) {
         const curve = Float32Array.from({ length: 40 }, (_, sample) => {
           const progress = sample / 39;
@@ -563,8 +682,8 @@ function createSynth(audio, mixOutput, monitor) {
         source.frequency.setValueCurveAtTime(curve, at, duration);
       }
       envelope.gain.setValueAtTime(0, onsetAt);
-      envelope.gain.linearRampToValueAtTime(peak, onsetAt + Math.min(stressed ? 0.035 : 0.014, duration * 0.15));
-      envelope.gain.linearRampToValueAtTime(peak * 0.72, endAt - Math.min(stressed ? 0.05 : 0.022, duration * 0.25));
+      envelope.gain.linearRampToValueAtTime(peak, onsetAt + Math.min(stressed ? 0.035 : 0.014, sounding * 0.15));
+      envelope.gain.linearRampToValueAtTime(peak * 0.72, endAt - Math.min(stressed ? 0.05 : 0.022, sounding * 0.25));
       envelope.gain.linearRampToValueAtTime(0, endAt);
       if (formants) {
         formants.forEach((center, band) => {
@@ -592,16 +711,6 @@ function createSynth(audio, mixOutput, monitor) {
         filter.Q.value = breath ? 0.6 : fricative ? 0.8 : 1.3;
         source.connect(filter);
         filter.connect(envelope);
-        if (breath) {
-          for (const frequency of [829, 1193, 1687, 2179]) {
-            const overtone = audio.createOscillator();
-            overtone.type = 'triangle';
-            overtone.frequency.value = frequency;
-            overtone.connect(filter);
-            overtone.start(onsetAt);
-            overtone.stop(endAt);
-          }
-        }
         if (buzz) {
           const voicing = audio.createOscillator();
           const voicingFilter = audio.createBiquadFilter();
@@ -618,7 +727,7 @@ function createSynth(audio, mixOutput, monitor) {
       envelope.connect(voicePresence);
       source.start(onsetAt);
       source.stop(endAt);
-      if (soundIndex === sounds.length - 1) source.onended = () => lyricGain.disconnect();
+      if (soundIndex === sounds.length - 1) whenSourceEnds(source, () => lyricGain.disconnect());
     }
     const text = words.map(({ word }) => word).join(' ');
     const duration = elapsedSteps * stepLength;
@@ -627,6 +736,7 @@ function createSynth(audio, mixOutput, monitor) {
   }
 
   function startDrone(scene, now) {
+    space.start(scene.bpm);
     const output = audio.createGain();
     output.connect(mixOutput);
     const layers = scene.drone.map(settings => {
@@ -644,61 +754,86 @@ function createSynth(audio, mixOutput, monitor) {
       swell.connect(depth);
       depth.connect(gain.gain);
       swell.start(now);
-      const tones = settings.shape === 'sine' ? [['sine', 1]] : [['sine', 0.75], [settings.shape, 0.25]];
-      const sources = tones.map(([shape, weight]) => {
-        const osc = audio.createOscillator();
-        const blend = audio.createGain();
-        osc.type = shape;
-        osc.frequency.value = frequency(scene.tonic + settings.interval);
-        blend.gain.value = weight;
-        osc.connect(blend);
-        blend.connect(gain);
-        osc.start(now);
-        return osc;
-      });
-      return [swell, ...sources];
+      const osc = audio.createOscillator();
+      osc.setPeriodicWave(timbres[settings.shape]);
+      osc.frequency.value = frequency(scene.tonic + settings.interval + settings.detune / 100);
+      osc.connect(gain);
+      osc.start(now);
+      return [swell, osc];
     });
-    return { output, sources: layers.flat() };
+    return { output, sources: layers.flat(), finished: false };
   }
 
   function fadeDrone(bank, now, fadeTime, onEnded) {
+    if (bank.finished) return;
     bank.output.gain.setTargetAtTime(0, now, fadeTime);
-    bank.sources[0].onended = () => {
+    whenSourceEnds(bank.sources[0], () => {
+      bank.finished = true;
       bank.output.disconnect();
+      space.stop();
       onEnded?.();
-    };
+    });
     for (const source of bank.sources) source.stop(now + 6 * fadeTime);
   }
 
-  function pluck(midi, when, duration, voice) {
+  function pluck(midi, when, duration, voice, velocity, send) {
     const osc = audio.createOscillator();
     const env = audio.createGain();
-    osc.type = voice.shape;
+    osc.setPeriodicWave(timbres[voice.shape]);
     osc.frequency.value = frequency(midi);
     env.gain.setValueAtTime(0, when);
-    env.gain.linearRampToValueAtTime(voice.peak, when + Math.min(voice.attack, duration * 0.2));
-    env.gain.exponentialRampToValueAtTime(0.001, when + duration * 0.88);
+    const peak = voice.peak * velocity;
+    env.gain.linearRampToValueAtTime(peak, when + Math.min(voice.attack, duration * 0.2));
+    env.gain.linearRampToValueAtTime(peak * 0.375, when + duration / 2);
     env.gain.linearRampToValueAtTime(0, when + duration);
     osc.connect(env);
     env.connect(mixOutput);
+    if (send) env.connect(space.input);
     osc.start(when);
     osc.stop(when + duration);
   }
 
-  function playMotifStep(scene, section, when, stepLength, accented) {
+  function playChord(scene, chord, when, duration) {
+    chord.forEach((degree, index) => {
+      const osc = audio.createOscillator();
+      const env = audio.createGain();
+      const pan = audio.createStereoPanner();
+      pan.pan.value = index ? 0.41 : -0.41;
+      osc.setPeriodicWave(index ? timbres.triangle : timbres.sine);
+      osc.frequency.value = frequency(scene.tonic + 12 + scene.scale.notes[degree] + (index ? 0.05 : -0.05));
+      env.gain.setValueCurveAtTime(chordEnvelope, when, duration);
+      osc.connect(env);
+      env.connect(ambience);
+      env.connect(pan);
+      pan.connect(mixOutput);
+      osc.start(when);
+      osc.stop(when + duration);
+    });
+  }
+
+  const chordEnvelope = Float32Array.from({ length: 33 }, (_, i) => i * (32 - i) / (256 * 41));
+
+  function playMotifStep(scene, section, when, position, stepLength, pulse, accented) {
     const { lead, bass, scale, song } = scene;
+    if (position === 0) {
+      playChord(scene, section.motif.chords[song.step / scene.stepsPerBar], when, stepLength * scene.stepsPerBar);
+    }
+    const swing = stepSwing(scene, position);
+    const span = spacing => stepLength * (spacing + (spacing % 2 ? swing : 0)) * 15 / 16;
     const leadNote = section.motif.lead[song.step];
     const bassNote = section.motif.bass[song.step];
+    let root = lead.rootNote + 12 * section.octave;
+    if (root < 55) root += 12;
     if (leadNote) {
-      const note = lead.rootNote + 12 * section.octave + scale.notes[leadNote.degree];
-      pluck(note, when, Math.min(0.7, stepLength * leadNote.spacing * 0.88), lead);
+      const note = root + scale.notes[leadNote.degree];
+      const velocity = (pulse ? 1 : 0.76) - Math.max(0, note - 72) / 64;
+      pluck(note, when, Math.min(1.2, span(leadNote.spacing)), lead, velocity, true);
     } else if (accented && song.step === section.fillStep) {
-      const note = lead.rootNote + 12 * section.octave + scale.notes[section.fillDegree];
-      pluck(note, when, stepLength * 0.74, { ...lead, peak: lead.peak * 0.68 });
+      pluck(root + scale.notes[section.fillDegree], when, stepLength * 0.75, lead, 0.625, true);
     }
     if (bassNote) {
       const note = bass.rootNote + scale.notes[bassNote.degree];
-      pluck(note, when, Math.min(1.05, stepLength * bassNote.spacing * 0.88), bass);
+      pluck(note, when, Math.min(1.5, span(bassNote.spacing)), bass, position === 0 ? 1 : 0.76, false);
     }
   }
 
@@ -706,20 +841,16 @@ function createSynth(audio, mixOutput, monitor) {
     const env = audio.createGain();
     env.gain.setValueAtTime(0.0001, when);
     env.gain.linearRampToValueAtTime(level, when + Math.min(0.002, duration * 0.15));
-    env.gain.exponentialRampToValueAtTime(0.0001, when + duration);
+    env.gain.linearRampToValueAtTime(level * 0.25, when + duration / 2);
+    env.gain.linearRampToValueAtTime(level * 0.04, when + duration * 0.8);
+    env.gain.linearRampToValueAtTime(0, when + duration);
     env.connect(drumOutput);
     return env;
   }
 
   function drumNoise(when, duration, level, cutoff, resonance) {
-    if (!noiseBuffer) {
-      noiseBuffer = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
-      const samples = noiseBuffer.getChannelData(0);
-      for (let i = 0; i < samples.length; i++) samples[i] = 2 * Math.random() - 1;
-    }
-    const noise = audio.createBufferSource();
+    const noise = noiseSource();
     const filter = audio.createBiquadFilter();
-    noise.buffer = noiseBuffer;
     filter.type = 'bandpass';
     filter.frequency.value = cutoff;
     filter.Q.value = resonance;
@@ -732,8 +863,8 @@ function createSynth(audio, mixOutput, monitor) {
     const duration = Math.min(kit.decay, stepLength * 1.25);
     const osc = audio.createOscillator();
     osc.frequency.setValueAtTime(kit.pitch * kit.sweep, when);
-    osc.frequency.exponentialRampToValueAtTime(kit.pitch, when + duration * 0.48);
-    osc.connect(drumEnvelope(when, duration, 0.24 * velocity));
+    osc.frequency.exponentialRampToValueAtTime(kit.pitch, when + 0.045);
+    osc.connect(drumEnvelope(when, duration, 0.18 * velocity));
     osc.start(when);
     osc.stop(when + duration);
     drumNoise(when, 0.012, kit.click * velocity, 1700, 0.8);
@@ -758,8 +889,8 @@ function createSynth(audio, mixOutput, monitor) {
   function hat(when, kit, stepLength, velocity, open) {
     const duration = Math.min(open ? kit.splash : kit.decay, stepLength * (open ? 1.35 : 0.8));
     const cutoff = kit.cutoff * (0.9 + Math.random() * 0.2);
-    drumNoise(when, duration, 0.065 * velocity, cutoff, kit.resonance);
-    const env = drumEnvelope(when, duration, kit.metal * velocity);
+    drumNoise(when, duration, 0.042 * velocity, cutoff, kit.resonance);
+    const env = drumEnvelope(when, duration, kit.metal * 0.25 * velocity);
     for (const ratio of [0.72, 1, 1.19]) {
       const osc = audio.createOscillator();
       osc.frequency.value = cutoff * ratio;
@@ -772,18 +903,22 @@ function createSynth(audio, mixOutput, monitor) {
   function playBeat(scene, section, when, position, beatLength, pulse) {
     const drumPattern = section.motif.drums[Math.floor(scene.song.step / scene.stepsPerBar)];
     const stepLength = beatLength / 2;
-    const hasKick = drumPattern.kicks[position];
-    const hasSnare = drumPattern.snares[position];
+    const hasKick = section.stripped ? position === 0 : drumPattern.kicks[position];
+    const hasSnare = !section.stripped && drumPattern.snares[position];
     if (pulse || hasKick || hasSnare) monitor.queueBeat(when, pulse, hasKick, hasSnare);
     const accent = pulse ? 1 : 0.76;
     const { drumSet } = scene;
-    if (hasKick) kick(when, drumSet.kick, stepLength, accent * (0.78 + Math.random() * 0.22));
-    if (hasSnare) snare(when, drumSet.snare, stepLength, accent * (0.70 + Math.random() * 0.30));
-    playMotifStep(scene, section, when, stepLength, hasKick || hasSnare);
-    if (drumPattern.hats[position]) {
+    if (hasKick) kick(when, drumSet.kick, stepLength, position === 0 ? 1 : accent * (0.7 + Math.random() * 0.2));
+    if (hasSnare) snare(when, drumSet.snare, stepLength, (pulse ? 0.62 : 0.34) * (0.85 + Math.random() * 0.15));
+    playMotifStep(scene, section, when, position, stepLength, pulse, hasKick || hasSnare);
+    if (drumPattern.hats[position] && (!section.stripped || scene.song.step >= scene.stepsPerBar)) {
       const open = Math.random() < (pulse ? 0.10 : 0.18);
       hat(when, drumSet.hat, stepLength, accent * (0.50 + Math.random() * 0.50), open);
     }
+  }
+
+  function stepSwing(scene, position) {
+    return position % 2 ? -scene.swing : scene.swing;
   }
 
   function schedule(scene, endAt, sing = true) {
@@ -807,7 +942,7 @@ function createSynth(audio, mixOutput, monitor) {
           song.sections = arrangeMotifs(song.motifs, song.octave, scale.notes.length);
         }
       }
-      scene.nextBeatAt += beatLength / 2;
+      scene.nextBeatAt += beatLength / 2 * (1 + stepSwing(scene, position));
     }
   }
 

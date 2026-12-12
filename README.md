@@ -1,13 +1,21 @@
 # Pocket Drone
 
-A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap the button for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter. The drone uses three quiet tones with independently timed swells, varied chord voicings, and waveforms softened with sine tones. Faster tempos favor shorter swells.
+A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap **BOOTSEL** once while it plays for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter. The drone uses three quiet tones with independently timed swells, varied chord voicings, and waveforms softened with sine tones. Faster tempos favor shorter swells.
 
-The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each scene generates three to five motifs, each two to four bars long, with a rest in the lead and a short cadence before the next motif. The bass follows the same pitches in a lower register, using its own rhythm. Each motif has its own drum pattern. The song brings back its opening theme and reshuffles its middle sections after each full pass. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Press the Pico button to start a new song sooner.
+Tap twice quickly to raise the volume or tap twice about a second apart to lower it. Each follow-up tap within 320 milliseconds raises the volume by 10 points and plays a high beep. Slower follow-ups within 1.5 seconds lower it by 10 points and play a low beep. A single tap starts the song change after 1.5 seconds. Playback starts at 80% volume.
+
+Hold **BOOTSEL** for about 0.7 seconds to pause. Press it again to resume the same song from where you left off.
+
+The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs, each two to four bars long, with its own drum pattern, a rest in the lead and a short cadence. The first bass note of each bar sets the harmony for two gently swelling voices. The bass answers with another note from the chord. The opening theme returns with lighter percussion, and the middle sections reshuffle after each full pass.
+
+Each song randomly picks one of four harmonic waveforms for the lead and each drone layer, plus one of two softer shapes for the bass. The lead echoes across the stereo field in time with the song. Quarter-note meters get a little swing. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Tap BOOTSEL to start a new song sooner.
+
+The Pico synthesizes occasional sung words and short phrases from the same vocabulary as the web player. It sings in the current scale and starts each phrase on a beat. The first phrase waits a randomly chosen 6–20 seconds before entering on a beat. If you edit the web lyric tables, run `node scripts/generate-pico-lyrics.cjs` to refresh the Pico's pronunciation tables before compiling.
 
 ## Assemble
 
 - Raspberry Pi Pico 2 with soldered headers and a [Pimoroni Pico Audio Pack, PIM544](https://shop.pimoroni.com/products/pico-audio-pack). Align the pack's USB-end marking with the Pico's USB connector. The pack handles digital-to-analog conversion and headphone amplification.
-- Wire a normally open momentary switch between GP15 (physical pin 20) and GND (pin 18). Solder the leads to the exposed pads if the pack covers the headers. The sketch enables the internal pull-up.
+- An optional external momentary button between GP15 (pin 20) and GND (pin 18) supports the same playback and volume controls. The sketch enables the internal pull-up.
 - Set the pack to low gain and plug headphones into the headphone jack. Use USB for power. The Uno R3 is unnecessary for this build.
 
 ## Upload
@@ -35,7 +43,7 @@ Enable `dtparam=spi=on`, `dtoverlay=hifiberry-dac`, and `gpio=25=op,dh` in the P
 
 ## Hear a closer preview on your computer
 
-Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`, then open the WAV in your usual audio player. The renderer follows the sketch's 32 kHz sample rate, wavetable oscillator shapes, note envelopes, drone swell, and scene randomization. Add `--seed 7` to render a repeatable scene, or `--seconds 60` to change the duration. This renders the sketch's digital signal, while your computer's sound hardware still determines the final playback tone and volume. It does not verify the Pico upload or Audio Pack.
+Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Add `--seed 7` to repeat a Python arrangement or `--seconds 60` to change its duration. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
 
 ## Bluetooth headphones
 

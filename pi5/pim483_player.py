@@ -138,7 +138,11 @@ def main():
     try:
         display.show(fallback.frame(0))
         display.backlight(True)
-        player = Popen([args.node, str(native), str(args.public.resolve())], stdin=PIPE, stdout=PIPE)
+        player = Popen(
+            [args.node, "--expose-gc", str(native), str(args.public.resolve())],
+            stdin=PIPE,
+            stdout=PIPE,
+        )
         buttons = ButtonInput()
         bluetooth = BluetoothMenu(player.pid)
         watch_buttons(display, buttons, callbacks)

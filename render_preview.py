@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render PocketDrone's 32 kHz mono synth signal to a PCM WAV file."""
+"""Render PocketDrone's 32 kHz stereo instrumental synth to a PCM WAV file."""
 
 import argparse
 import math
@@ -9,6 +9,13 @@ import wave
 from typing import NamedTuple, Tuple
 
 RATE = 32_000
+# Relative strengths of the first five harmonics, from glassy to hollow.
+TIMBRES = (
+    (1, 0.15, 0, 0.07, 0),
+    (1, 0, -0.19, 0, 0.04),
+    (1, 0.31, 0.14, 0.06, 0),
+    (1, 0, 0.30, 0, 0.08),
+)
 SCALES = (
     ("Major pentatonic", (0, 2, 4, 7, 9)),
     ("Minor pentatonic", (0, 3, 5, 7, 10)),
@@ -97,11 +104,112 @@ class Pluck(Oscillator):
         self.remaining -= 1
         value = c_div(super().sample() * attack, 256)
         value = c_div(value * decay, 256)
-        return c_div(value * decay, 256)
+        return c_div(value * (128 + decay // 2), 256)
+
+
+class Echo:
+    """Two stereo taps on one damped delay line, timed to the song."""
+    def __init__(self, beat):
+        if beat > RATE * 3 // 4:
+            beat //= 2
+        self.short = beat * 3 // 4
+        self.buffer = [0] * (beat * 5 // 4)
+        self.index = self.filtered = 0
+
+    def process(self, signal):
+        left = self.buffer[self.index - self.short]
+        right = self.buffer[self.index]
+        self.filtered += c_div(signal + c_div(right, 3) - self.filtered, 3)
+        self.buffer[self.index] = self.filtered
+        self.index = (self.index + 1) % len(self.buffer)
+        return c_div(left * 4 + right, 16), c_div(right * 4 + left, 16)
+
+
+class Room:
+    """Scatter each reflection over four unequal paths, damping the highs."""
+    def __init__(self):
+        self.lines = [[0] * size for size in (1153, 1451, 1789, 2137)]
+        self.positions = [0] * 4
+        self.tones = [0] * 4
+
+    def process(self, signal):
+        a, b, c, d = self.tones
+        half_sum = c_div(a + b + c + d, 2)
+        for i, line in enumerate(self.lines):
+            index = self.positions[i]
+            reflection = half_sum - self.tones[i]
+            self.tones[i] += c_div(line[index] - self.tones[i], 2)
+            line[index] = signal + c_div(25 * reflection, 32)
+            self.positions[i] = (index + 1) % len(line)
+        return c_div(a + c, 5), c_div(b + d, 5)
+
+
+class Drums:
+    def __init__(self, sine, rng, beat):
+        self.kick = Oscillator(sine)
+        self.snare = Oscillator(sine)
+        self.kick.tune(rng.randrange(46, 69))
+        self.snare.tune(rng.randrange(145, 221))
+        self.base_step = self.kick.step
+        self.kick_length = min(beat // 2, rng.randrange(5200, 7601))
+        self.snare_length = min(beat // 2, rng.randrange(3200, 4901))
+        self.hat_length = rng.randrange(900, 1801)
+        self.noise = rng.randrange(1, 1 << 32)
+        self.kick_left = self.snare_left = self.hat_left = 0
+        self.low = self.mid = self.previous = 0
+
+    def trigger(self, kick, snare, hat, pulse, downbeat):
+        if kick:
+            self.kick_left = self.kick_length
+            self.kick.phase = 0
+            self.kick_peak = 256 if downbeat else 205 if pulse else 155
+        if snare:
+            self.snare_left = self.snare_length
+            self.snare.phase = 0
+            self.snare_peak = 155 if pulse else 85
+        if hat:
+            self.hat_left = self.hat_length
+            self.hat_peak = 180 if pulse else 124
+
+    def sample(self):
+        out = 0
+        if self.kick_left:
+            age = self.kick_length - self.kick_left
+            sweep = max(0, 1536 - age) // 6
+            self.kick.step = self.base_step + (self.base_step // 32768) * sweep * sweep
+            level = self.kick_left * 256 // self.kick_length
+            out = c_div(c_div(self.kick.sample() * level, 256) * level * self.kick_peak, 8 * 65536)
+            self.kick_left -= 1
+        if self.snare_left or self.hat_left:
+            self.noise = (1664525 * self.noise + 1013904223) & 0xFFFFFFFF
+            noise = (self.noise >> 16) - 32768
+            if self.snare_left:
+                self.mid += c_div(noise - self.mid, 2)
+                self.low += c_div(self.mid - self.low, 5)
+                body = c_div(self.snare.sample(), 32) + c_div(self.mid - self.low, 12)
+                level = self.snare_left * 256 // self.snare_length
+                out += c_div(c_div(body * level, 256) * level * self.snare_peak, 65536)
+                self.snare_left -= 1
+            if self.hat_left:
+                level = self.hat_left * 256 // self.hat_length
+                hiss = c_div(noise - self.previous, 54)
+                out += c_div(c_div(hiss * level, 256) * level * self.hat_peak, 65536)
+                self.hat_left -= 1
+            self.previous = noise
+        return out
 
 
 def midi_hz(note):
     return 440 * 2 ** ((note - 69) / 12)
+
+
+def harmony(scale, degree):
+    """Find two upper voices in the mode, then invert them into a compact register."""
+    root = scale[degree]
+    intervals = [(note - root) % 12 for note in scale]
+    third = min(intervals, key=lambda n: abs(2 * n - 7))
+    fifth = min((n for n in intervals if abs(n - third) >= 2), key=lambda n: abs(n - 7))
+    return (root + third) % 12, (root + fifth) % 12
 
 
 def random_drum_bar(rng, meter):
@@ -126,6 +234,7 @@ class Section(NamedTuple):
     octave: int
     fill_step: int
     fill_degree: int
+    stripped: bool
 
 
 def phrase_notes(positions, degrees, length):
@@ -157,6 +266,8 @@ def random_motif(rng, start, bpm, scale, meter):
         else:
             jump = 1 + (rng.random() < 0.3) + (rng.random() < 0.14)
             pitch = degrees[-1] + jump * (direction if rng.random() < 0.63 else -direction)
+            if pitch < 0 or pitch >= len(scale):
+                pitch = 2 * degrees[-1] - pitch
             degrees.append(max(0, min(len(scale) - 1, pitch)))
     degrees.append(0 if start == 0 or rng.random() < 0.6 else scale.index(support_tone(scale)))
     lead = phrase_notes(positions, degrees, length)
@@ -179,7 +290,12 @@ def random_motif(rng, start, bpm, scale, meter):
     for step in bass_positions:
         while melody_index + 1 < count and positions[melody_index + 1] <= step:
             melody_index += 1
-        bass_degrees.append(degrees[melody_index])
+        degree = degrees[melody_index]
+        if step % steps_per_bar == 0:
+            root = degree
+        elif step % steps_per_bar in meter.pulses:
+            degree = scale.index(harmony(scale, root)[1])
+        bass_degrees.append(degree)
     bass = phrase_notes(bass_positions, bass_degrees, length)
     return Motif(lead, bass, tuple(random_drum_bar(rng, meter) for _ in range(bars)))
 
@@ -189,14 +305,16 @@ class Song:
         self.rng = rng
         self.tonic = tonic
         self.scale = scale
+        self.meter = meter
         self.steps_per_bar = meter.steps_per_bar
         self.step_length = step_length
-        self.bass_root = 30 + (tonic - 30) % 12
+        self.bass_root = 29 + (tonic - 29) % 12
         starts = [0, *rng.sample(range(1, len(scale)), rng.randrange(2, 5))]
         self.motifs = [random_motif(rng, start, bpm, scale, meter) for start in starts]
         self.octave = rng.randrange(1, 4)
         self.sections = self.arrange()
         self.index = self.position = 0
+        self.swing = step_length * rng.randrange(5, 12) // 100
 
     def arrange(self):
         theme, *middle = self.motifs
@@ -214,7 +332,8 @@ class Song:
             if index and self.rng.random() < 0.28:
                 octave += 1 if octave == 1 else -1 if octave == 3 else self.rng.choice((-1, 1))
             fill_step = len(motif.lead) - 1 - self.rng.randrange(2) if self.rng.random() < 0.55 else -1
-            sections.append(Section(motif, octave, fill_step, self.rng.randrange(len(self.scale))))
+            stripped = motif is theme and 0 < index < len(order) - 1
+            sections.append(Section(motif, octave, fill_step, self.rng.randrange(len(self.scale)), stripped))
         return sections
 
     def step(self):
@@ -223,20 +342,36 @@ class Song:
         bar, beat = divmod(self.position, self.steps_per_bar)
         kicks, snares, hats = motif.drums[bar]
         kick, snare, hat = kicks[beat], snares[beat], hats[beat]
+        if section.stripped:
+            kick = beat == 0
+            snare = False
+            hat = hat and bar > 0
+        pulse = beat in self.meter.pulses
+        step_length = self.step_length
+        if self.meter.denominator == 4:
+            step_length += self.swing if beat % 2 == 0 else -self.swing
         lead_note = motif.lead[self.position]
         bass_note = motif.bass[self.position]
-        lead_event = bass_event = None
+        lead_event = bass_event = chord = None
+        lead_root = self.tonic + 12 * section.octave
+        if lead_root < 55:
+            lead_root += 12
         if lead_note:
             degree, spacing = lead_note
-            duration = min(RATE * 7 // 10, self.step_length * spacing * 7 // 8)
-            lead_event = self.tonic + 12 * section.octave + self.scale[degree], duration
+            span = self.step_length * spacing + (step_length - self.step_length if spacing % 2 else 0)
+            duration = min(RATE * 6 // 5, span * 15 // 16)
+            note = lead_root + self.scale[degree]
+            peak = (256 if pulse else 195) - max(0, note - 72) * 4
+            lead_event = note, duration, peak
         elif self.position == section.fill_step and (kick or snare):
-            lead_event = (self.tonic + 12 * section.octave + self.scale[section.fill_degree],
-                          self.step_length * 3 // 4, 174)
+            lead_event = lead_root + self.scale[section.fill_degree], step_length * 3 // 4, 160
         if bass_note:
             degree, spacing = bass_note
-            duration = min(RATE * 105 // 100, self.step_length * spacing * 7 // 8)
-            bass_event = self.bass_root + self.scale[degree], duration
+            span = self.step_length * spacing + (step_length - self.step_length if spacing % 2 else 0)
+            duration = min(RATE * 3 // 2, span * 15 // 16)
+            bass_event = self.bass_root + self.scale[degree], duration, 256 if beat == 0 else 195
+            if beat == 0:
+                chord = harmony(self.scale, degree)
 
         self.position += 1
         if self.position == len(motif.lead):
@@ -245,12 +380,10 @@ class Song:
             if self.index == len(self.sections):
                 self.index = 0
                 self.sections = self.arrange()
-        return kick, snare, hat, lead_event, bass_event
+        return (kick, snare, hat, pulse, beat == 0), lead_event, bass_event, chord, step_length
 
 
 def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
-    kick, snare_a, snare_b, hat_a, hat_b, hat_c = (Oscillator(tables[0]) for _ in range(6))
-
     tonic = 36 + rng.randrange(12)
     previous_scale, previous_meter = previous
     scale_name, scale = rng.choice([entry for entry in SCALES if entry[0] != previous_scale])
@@ -265,30 +398,24 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
                  12 + rng.choice(color_tones))
     drone = []
     swell_seconds = []
-    for interval, minimum, length, level in zip(intervals, (24, 20, 18), (52, 48, 40), (18, 12, 8)):
-        shape = tables[rng.randrange(4)]
-        tone = Oscillator([c_div(3 * sine + overtone, 4) for sine, overtone in zip(tables[0], shape)])
-        tone.tune(midi_hz(tonic + interval))
+    for interval, minimum, length, level, cents in zip(intervals, (24, 20, 18), (52, 48, 40),
+                                                        (24, 18, 13), (0, -4, 5)):
+        tone = Oscillator(tables[1 + rng.randrange(4)])
+        tone.tune(midi_hz(tonic + interval + cents / 100))
         swell = Oscillator(tables[0])
         seconds_per_swell = minimum + int(length * (rng.randrange(1000) / 1000) ** tempo_bias)
         swell.tune(1.0 / seconds_per_swell)
         swell.phase = rng.randrange(65_536) << 16
         drone.append((tone, swell, level))
         swell_seconds.append(seconds_per_swell)
-    kick.tune(rng.randrange(48, 97))
-    snare_a.tune(rng.randrange(120, 221))
-    snare_b.tune(rng.randrange(230, 361))
-    hat_a.tune(rng.randrange(4600, 6201))
-    hat_b.tune(rng.randrange(6500, 8101))
-    hat_c.tune(rng.randrange(8400, 10001))
-    lead = Pluck(tables[rng.randrange(4)], 256)
-    bass = Pluck(tables[rng.randrange(2)], 512)
+    drums = Drums(tables[0], rng, beat)
+    echo = Echo(beat)
+    room = Room()
+    lead = Pluck(tables[1 + rng.randrange(4)], 384)
+    bass = Pluck(tables[1 + rng.randrange(2)], 512)
+    pad_a, pad_b = Oscillator(tables[1]), Oscillator(tables[2])
     gain = 0
     beat_remaining = 0
-    kick_remaining = snare_remaining = hat_remaining = 0
-    kick_length = min(RATE // 5, beat // 2)
-    snare_length = min(RATE * 16 // 100, beat // 2)
-    hat_length = RATE * 35 // 1000
     song = Song(rng, bpm, tonic, scale, meter, step_length)
     first_pass_bars = sum(len(section.motif.lead) for section in song.sections) // song.steps_per_bar
     frames_per_bar = song.steps_per_bar * step_length
@@ -313,39 +440,33 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
             elif gain < 2048:
                 gain += 1
         if not beat_remaining:
-            hit_kick, hit_snare, hit_hat, lead_event, bass_event = song.step()
-            if hit_kick:
-                kick_remaining = kick_length
-            if hit_snare:
-                snare_remaining = snare_length
-            if hit_hat:
-                hat_remaining = hat_length
+            percussion, lead_event, bass_event, chord, beat_remaining = song.step()
+            drums.trigger(*percussion)
+            if chord:
+                pad_a.tune(midi_hz(tonic + 12 + chord[0] - 0.05))
+                pad_b.tune(midi_hz(tonic + 12 + chord[1] + 0.05))
             if lead_event:
                 lead.trigger(*lead_event)
             if bass_event:
                 bass.trigger(*bass_event)
-            beat_remaining = step_length
 
         bed = 0
         for tone, swell, level in drone:
             breath = 48 + (32768 + swell.sample()) * 208 // 65536
             bed += c_div(tone.sample() * breath * level, 256 * 1024)
-        drums = 0
-        if kick_remaining:
-            drums += c_div(c_div(kick.sample() * kick_remaining, kick_length), 5)
-            kick_remaining -= 1
-        if snare_remaining:
-            snare_mix = snare_a.sample() + snare_b.sample()
-            drums += c_div(c_div(snare_mix * snare_remaining, snare_length), 16)
-            snare_remaining -= 1
-        if hat_remaining:
-            hat_mix = hat_a.sample() + hat_b.sample() + hat_c.sample()
-            drums += c_div(c_div(hat_mix * hat_remaining, hat_length), 40)
-            hat_remaining -= 1
-        sample = bed + c_div(lead.sample(), 32) + c_div(bass.sample(), 18) + c_div(drums * 72, 100)
-        sample = c_div(sample * gain, 2048)
-        sample = max(-32768, min(32767, sample))
-        chunk.extend(struct.pack("<h", sample))
+        bar_frame = (frame - start) % frames_per_bar
+        swell = min(bar_frame, frames_per_bar - bar_frame) * 512 // frames_per_bar
+        pad_level = swell * (512 - swell) // 256
+        a = c_div(pad_a.sample() * pad_level, 256 * 46)
+        b = c_div(pad_b.sample() * pad_level, 256 * 46)
+        melody = c_div(lead.sample(), 20)
+        drums_out = drums.sample()
+        left, right = echo.process(melody)
+        room_left, room_right = room.process(melody + c_div(left + right, 2) + c_div(a + b, 3))
+        left += a + c_div(b, 2) + room_left
+        right += b + c_div(a, 2) + room_right
+        dry = bed + melody + c_div(bass.sample(), 15) + drums_out
+        chunk.extend(struct.pack("<hh", c_div((dry + left) * gain, 2048), c_div((dry + right) * gain, 2048)))
         beat_remaining -= 1
 
         if len(chunk) >= 16_384:
@@ -356,20 +477,16 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
 
 def render(path, seconds, seed):
     rng = random.Random(seed)
-    tables = [[] for _ in range(4)]
-    for index in range(1024):
-        phase = index / 1024
-        values = (
-            math.sin(phase * 2 * math.pi),
-            1 - 4 * abs(phase - 0.5),
-            2 * phase - 1,
-            1 if phase < 0.5 else -1,
-        )
-        for table, value in zip(tables, values):
-            table.append(round(32767 * value))
+    sine = [math.sin(index * 2 * math.pi / 1024) for index in range(1024)]
+    tables = [[round(32767 * value) for value in sine]]
+    for partials in TIMBRES:
+        values = [sum(weight * sine[(index * harmonic) % 1024]
+                      for harmonic, weight in enumerate(partials, 1)) for index in range(1024)]
+        peak = max(values)
+        tables.append([round(32767 * value / peak) for value in values])
     sample_count = seconds * RATE
     with wave.open(path, "wb") as output:
-        output.setnchannels(1)
+        output.setnchannels(2)
         output.setsampwidth(2)
         output.setframerate(RATE)
         chunk = bytearray()
