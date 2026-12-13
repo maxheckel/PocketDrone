@@ -2,7 +2,7 @@
 
 A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap **BOOTSEL** once while it plays for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter.
 
-Each drone has two to four layers. As each layer swells, it moves between two of eight waveforms. Some songs gently detune the pair for a chorus effect. Higher drones have a lower note underneath them. Faster tempos favor shorter swells.
+Each drone has two to four layers. Each layer blends two of eight waveforms at the same pitch. At the start of each bar, notes shared with the next chord keep ringing and the others move to nearby chord tones. A gentle pulse follows the meter, including the 2+2+3 grouping in 7/8. The layers fade to silence together and return over several bars. Faster tempos favor shorter swells.
 
 Tap twice quickly to raise the volume or tap twice about a second apart to lower it. Each follow-up tap within 320 milliseconds raises the volume by 10 points and plays a high beep. Slower follow-ups within 1.5 seconds lower it by 10 points and play a low beep. A single tap starts the song change after 1.5 seconds. Playback starts at 80% volume.
 

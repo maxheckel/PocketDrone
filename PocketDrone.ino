@@ -15,8 +15,19 @@ pocket_voice::Voice<rate> singer(pocket_sound::waves[0]);
 pocket_sound::Drums kit;
 pocket_sound::Space space;
 constexpr int maxDroneLayers = 4;
-Osc droneTones[maxDroneLayers], droneShadows[maxDroneLayers], droneSwells[maxDroneLayers];
-int droneCount, droneOctave = -1, droneLevels[maxDroneLayers];
+// Count whole frames so modulation stays on the music clock through pauses.
+struct Swell {
+  uint32_t frame, length;
+  int sample(unsigned offset) {
+    const unsigned index = frame * 1024 / length;
+    if (++frame == length) frame = 0;
+    return pocket_sound::waves[0][(index + offset) & 1023];
+  }
+};
+Osc droneTones[maxDroneLayers];
+uint8_t droneShadows[maxDroneLayers];
+Swell droneSwells[maxDroneLayers], droneEnvelope, dronePulse;
+int droneCount, droneOctave = -1, droneLevels[maxDroneLayers], droneTargets[maxDroneLayers];
 Osc padA, padB;
 int padOctave, padChance, drumDensity;
 bool padActive;
@@ -304,6 +315,29 @@ int MelodyVoice::sample() {
   return osc.sample() * attack / 256 * decay / 256 * (128 + decay / 2) / 256;
 }
 
+// Keep common tones and move the other layers to the nearest free chord notes.
+void tuneDrone(int root, int third, int fifth) {
+  const int chord[] = {root, third, fifth};
+  int pitches[maxDroneLayers];
+  std::copy_n(droneTargets, droneCount, pitches);
+  for (int i = 0; i < droneCount; ++i) {
+    const int target = droneTargets[i];
+    int distance = 36;
+    for (int octave = 0; octave <= 24; octave += 12) {
+      for (int note : chord) {
+        const int candidate = octave + note;
+        const int delta = abs(candidate - target);
+        if (delta >= distance) continue;
+        // A layer can keep its own note, but cannot take another layer's.
+        if (delta && std::find(pitches, pitches + droneCount, candidate) != pitches + droneCount) continue;
+        distance = delta;
+        pitches[i] = candidate;
+      }
+    }
+    droneTones[i].tune(hz(tonic + pitches[i]));
+  }
+}
+
 void playSongStep(bool allowLyrics) {
   const Section &section = sections[sectionIndex];
   const Motif &motif = motifs[section.motif];
@@ -316,11 +350,17 @@ void playSongStep(bool allowLyrics) {
   const bool snare = !stripped && (bar.snares & bit);
   const bool hat = (bar.hats & bit) && (!stripped || sectionStep >= stepsPerBar);
   kit.trigger(kick, snare, hat, pulse, !position);
+  if (pulse) {
+    int next = position + 1;
+    while (next < stepsPerBar && !(meter->pulses & (1u << next))) ++next;
+    dronePulse = {0, (next - position) * (beat / 2)};
+  }
   if (!position) {
     barFrame = 0;
+    tuneDrone(scale->notes[motif.bass[sectionStep].degree], scale->notes[bar.third], scale->notes[bar.fifth]);
     padActive = !stripped && random(100) < padChance;
-    padA.tune(hz(tonic + padOctave + scale->notes[bar.third]) * 0.997116f);
-    padB.tune(hz(tonic + padOctave + scale->notes[bar.fifth]) * 1.002892f);
+    padA.tune(hz(tonic + padOctave + scale->notes[bar.third]));
+    padB.tune(hz(tonic + padOctave + scale->notes[bar.fifth]));
   }
   const int offset = position % 2 ? -swing : swing;
   beatRemaining = int(beat / 2) + offset;
@@ -380,26 +420,24 @@ void randomizeDrone() {
   if (min(abs(upper - root), abs(upper - companion)) <= 2) upper += upper < 24 ? 12 : -12;
   const int intervals[] = {root, companion, upper, root < 24 ? 24 : companion == 0 ? 12 : 0};
   constexpr int levels[][maxDroneLayers] = {{33, 24}, {28, 20, 15}, {25, 18, 14, 11}};
-  constexpr int spreads[] = {0, 0, 2, 4, 7};
-  const int spread = spreads[random(5)];
   const float tempoBias = 1.0f + (bpm - 48) / 46.0f;
-  const uint32_t phase = uint32_t(random(65536)) << 16;
+  const float phase = random(65536) / 65536.0f;
   droneCount = random(2, maxDroneLayers + 1);
   for (int i = 0; i < droneCount; ++i) {
     const int midi = tonic + intervals[i];
     const int level = levels[droneCount - 2][i];
     droneLevels[i] = midi >= 60 ? level * 5 / 8 : level;
-    const int direction = i % 2 ? -1 : 1;
-    const int cents = i ? direction * random(2, 11) : 0;
-    Osc &tone = droneTones[i], &shadow = droneShadows[i];
-    tone.shape = i ? random(waveCount) : primary;
-    shadow.shape = chooseOther(waveCount, tone.shape);
-    shadow.phase = tone.phase;
-    tone.tune(hz(midi) * exp2f(cents / 1200.0f));
-    shadow.tune(hz(midi) * exp2f((cents + direction * spread) / 1200.0f));
-    const int seconds = 24 - i * 4 + int(54 * powf(random(1000) / 1000.0f, tempoBias));
-    droneSwells[i].tune(1.0f / seconds);
-    droneSwells[i].phase = phase + (0xffffffffu / droneCount) * i;
+    droneTargets[i] = intervals[i];
+    droneTones[i].shape = i ? random(waveCount) : primary;
+    droneShadows[i] = chooseOther(waveCount, droneTones[i].shape);
+    const float seconds = 24 - i * 4 + 54 * powf(random(1000) / 1000.0f, tempoBias);
+    const int bars = 2 * max(2, int(roundf(seconds * rate / (2 * framesPerBar))));
+    const int offset = int((phase + float(i) / droneCount) * bars) % bars;
+    droneSwells[i] = {offset * framesPerBar, bars * framesPerBar};
+    if (i == 0) {
+      const int fadeBars = 4 * max(1, int(roundf(bars * 1.25f / 4)));
+      droneEnvelope = {0, fadeBars * framesPerBar};
+    }
   }
 }
 
@@ -414,6 +452,7 @@ void newScene() {
   meter = &timeSignatures[meterIndex];
   stepsPerBar = meter->numerator * 8 / meter->denominator;
   beat = rate * 60 / bpm;
+  framesPerBar = stepsPerBar * (beat / 2);
   space.reset(beat);
   randomizeDrone();
   constexpr int padOctaves[] = {0, 12, 12, 24};
@@ -436,7 +475,6 @@ void newScene() {
   framesUntilLyric = random(6 * rate, 20 * rate + 1);
   uint32_t firstPassSteps = 0;
   for (int i = 0; i < sectionCount; ++i) firstPassSteps += motifs[sections[i].motif].length;
-  framesPerBar = stepsPerBar * (beat / 2);
   const uint32_t earliestBar = max(firstPassSteps / stepsPerBar, (300 * rate + framesPerBar - 1) / framesPerBar);
   const uint32_t latestBar = 900 * rate / framesPerBar;
   framesUntilSongChange = random(earliestBar, latestBar + 1) * framesPerBar;
@@ -606,11 +644,17 @@ void loop() {
     }
     int drone = 0;
     for (int layer = 0; layer < droneCount; ++layer) {
-      const int amount = (32768 + droneSwells[layer].sample()) >> 8;
-      const int value = droneTones[layer].sample() * amount
-                      + droneShadows[layer].sample() * ((256 - amount) / 3);
+      const int amount = (32768 + droneSwells[layer].sample(256)) >> 8;
+      Osc &tone = droneTones[layer];
+      const int primary = tone.sample();
+      const int shadow = pocket_sound::waves[droneShadows[layer]][tone.phase >> 22];
+      const int value = primary * amount + shadow * ((256 - amount) / 3);
       drone += value * droneLevels[layer] / (256 * 1024);
     }
+    // Shared 0–80% swell over whole bars, with a smaller accent on each pulse.
+    const int dip = (32768 - droneEnvelope.sample(0) + 128) >> 8;
+    const int accent = 232 + ((24 * dronePulse.sample(256) + 16384) >> 15);
+    drone = drone * (65536 - dip * dip) / 81920 * accent / 256;
     const int swell = min(barFrame, framesPerBar - barFrame) * 512 / framesPerBar;
     ++barFrame;
     const int padLevel = padActive ? swell * (512 - swell) / 256 : 0;

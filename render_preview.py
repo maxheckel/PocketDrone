@@ -412,7 +412,17 @@ class Song:
         return (kick, snare, hat, pulse, beat == 0), lead_event, bass_event, chord, step_length
 
 
-def random_drone(rng, tables, tonic, scale, bpm, root, primary):
+def drone_voicing(targets, chord):
+    """Keep common tones, moving the other voices to the nearest free chord notes."""
+    pitches = [octave + pitch for octave in (0, 12, 24) for pitch in chord]
+    notes = list(targets)
+    for i, target in enumerate(targets):
+        if target not in pitches:
+            notes[i] = min((n for n in pitches if n not in notes), key=lambda n: abs(n - target))
+    return notes
+
+
+def random_drone(rng, tables, tonic, scale, bpm, root, primary, bar_frames):
     # Give high drones a lower anchor, and spread close seconds across registers.
     support = support_tone(scale)
     color = rng.choice([n for n in scale if 2 <= n <= 10 and n not in (6, support)])
@@ -425,23 +435,19 @@ def random_drone(rng, tables, tonic, scale, bpm, root, primary):
     levels = {2: (33, 24), 3: (28, 20, 15), 4: (25, 18, 14, 11)}[count]
     tempo_bias = 1 + (bpm - 48) / 46
     phase = rng.random()
-    spread = rng.choice((0, 0, 2, 4, 7))
     drone = []
     for i, level in enumerate(levels):
         shape = primary if i == 0 else rng.choice(WAVES)
-        shadow = Oscillator(tables[choose_other(rng, WAVES, shape)])
+        shadow = tables[choose_other(rng, WAVES, shape)]
         tone = Oscillator(tables[shape])
-        cents = 0 if i == 0 else rng.randint(2, 10) * (-1 if i % 2 else 1)
-        note = tonic + intervals[i] + cents / 100
-        tone.tune(midi_hz(note))
-        shadow.tune(midi_hz(note + (-spread if i % 2 else spread) / 100))
-        swell = Oscillator(tables["sine"])
-        seconds = 24 - i * 4 + int(54 * rng.random() ** tempo_bias)
-        swell.tune(1.0 / seconds)
-        swell.phase = int(((phase + i / count) % 1) * 4294967296)
+        seconds = 24 - i * 4 + 54 * rng.random() ** tempo_bias
+        bars = 2 * max(2, round(seconds * RATE / (2 * bar_frames)))
+        if i == 0:
+            fade_bars = 4 * max(1, int(bars * 1.25 / 4 + 0.5))
+        offset = int((phase + i / count) * bars) * bar_frames
         level = level * 5 // 8 if tonic + intervals[i] >= 60 else level
-        drone.append((tone, shadow, swell, level))
-    return drone
+        drone.append((tone, shadow, offset, bars * bar_frames, level))
+    return drone, intervals[:count], fade_bars * bar_frames
 
 
 def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
@@ -453,7 +459,9 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
     step_length = beat // 2
     root = choose_other(rng, (0, 12, 24), previous.root)
     primary = choose_other(rng, WAVES, previous.drone)
-    drone = random_drone(rng, tables, tonic, scale, bpm, root, primary)
+    frames_per_bar = meter.steps_per_bar * step_length
+    drone, targets, fade_frames = random_drone(rng, tables, tonic, scale, bpm, root, primary, frames_per_bar)
+    sine = tables["sine"]
     room = Room()
     song = Song(rng, bpm, tonic, scale, meter, step_length, previous)
     current = PreviousSong(scale_name, meter, song.motifs[0].shape, song.octave, primary, root)
@@ -467,7 +475,6 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
     gain = 0
     beat_remaining = 0
     first_pass_bars = sum(len(section.motif.lead) for section in song.sections) // song.steps_per_bar
-    frames_per_bar = song.steps_per_bar * step_length
     first_change_bar = max(first_pass_bars, (300 * RATE + frames_per_bar - 1) // frames_per_bar)
     change_at = start + rng.randint(first_change_bar, (900 * RATE) // frames_per_bar) * frames_per_bar
     changing = False
@@ -490,28 +497,46 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval):
             elif gain < 2048:
                 gain += 1
         if not beat_remaining:
+            position = song.position % meter.steps_per_bar
+            motif = song.sections[song.index].motif
             if song.position == 0:
-                lead.table = tables[song.sections[song.index].motif.shape]
+                lead.table = tables[motif.shape]
+            if position in meter.pulses:
+                next_pulse = next((p for p in meter.pulses if p > position), meter.steps_per_bar)
+                pulse_frames = (next_pulse - position) * step_length
+                pulse_start = frame
+            if position == 0:
+                degree = motif.bass[song.position][0]
+                triad = (scale[degree], *harmony(scale, degree))
+                for layer, pitch in zip(drone, drone_voicing(targets, triad)):
+                    layer[0].tune(midi_hz(tonic + pitch))
             percussion, lead_event, bass_event, chord, beat_remaining = song.step()
             drums.trigger(*percussion)
-            if percussion[-1]:  # Downbeat
+            if position == 0:
                 pad_active = chord is not None
             if chord:
-                pad_a.tune(midi_hz(tonic + pad_octave + chord[0] - 0.05))
-                pad_b.tune(midi_hz(tonic + pad_octave + chord[1] + 0.05))
+                pad_a.tune(midi_hz(tonic + pad_octave + chord[0]))
+                pad_b.tune(midi_hz(tonic + pad_octave + chord[1]))
             if lead_event:
                 lead.trigger(*lead_event)
             if bass_event:
                 bass.trigger(*bass_event)
 
+        elapsed = frame - start
         bed = 0
-        for tone, shadow, swell, level in drone:
-            amount = (32768 + swell.sample()) >> 8
-            value = tone.sample() * amount + shadow.sample() * ((256 - amount) // 3)
+        for tone, shadow, offset, period, level in drone:
+            phase = (elapsed + offset) % period * 1024 // period
+            amount = (32768 + sine[(phase + 256) % 1024]) >> 8
+            value = tone.sample() * amount + shadow[tone.phase >> 22] * ((256 - amount) // 3)
             bed += c_div(value * level, 256 * 1024)
+        # Shared 0–80% swell over whole bars, with a smaller accent on each pulse.
+        dip = (32768 - sine[elapsed % fade_frames * 1024 // fade_frames] + 128) >> 8
+        pulse_phase = (frame - pulse_start) * 1024 // pulse_frames
+        accent = 232 + round(24 * sine[(pulse_phase + 256) % 1024] / 32768)
+        bed = c_div(c_div(bed * (65536 - dip * dip), 81920) * accent, 256)
         a = b = 0
         if pad_active:
-            bar_frame = (frame - start) % frames_per_bar
+            bar_frame = elapsed % frames_per_bar
             swell = min(bar_frame, frames_per_bar - bar_frame) * 512 // frames_per_bar
             pad_level = swell * (512 - swell) // 256
             a = c_div(pad_a.sample() * pad_level, 256 * 50)

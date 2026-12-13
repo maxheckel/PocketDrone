@@ -435,7 +435,7 @@ function arrangeMotifs(motifs, octave, degreeCount) {
   });
 }
 
-function randomDrone(bpm, scale, tonic, previous) {
+function randomDrone(bpm, scale, tonic, previous, barSeconds) {
   const root = choose([0, 12, 24].filter(interval => interval !== previous?.interval));
   const support = supportTone(scale);
   const color = choose(scale.notes.filter(n => n >= 2 && n <= 10 && n !== 6 && n !== support));
@@ -447,20 +447,38 @@ function randomDrone(bpm, scale, tonic, previous) {
   const levels = choose([[33, 24], [28, 20, 15], [25, 18, 14, 11]]);
   const tempoBias = 1 + (bpm - 48) / 46;
   const phase = Math.random();
-  const layers = levels.map((level, index) => {
+  return levels.map((level, index) => {
     const shape = randomShape(index === 0 ? previous?.shape : undefined);
     const interval = intervals[index];
+    const seconds = 24 - 4 * index + 54 * Math.random() ** tempoBias;
+    const bars = 2 * Math.max(2, Math.round(seconds / (2 * barSeconds)));
     return {
       interval, shape, shadow: randomShape(shape),
-      period: 24 - 4 * index + Math.floor(54 * Math.random() ** tempoBias),
-      phase: (phase + index / levels.length) % 1,
-      detune: index === 0 ? 0 : (index % 2 ? -1 : 1) * (2 + Math.floor(Math.random() * 9)),
+      bars, phase: 0.25 + Math.floor((phase + index / levels.length) * bars) / bars,
       level: level * (tonic + interval >= 60 ? 0.62 : 1) / 1024
     };
   });
-  const spread = choose([0, 0, 2, 4, 7]);
-  layers.forEach((layer, i) => { layer.spread = i % 2 ? -spread : spread; });
-  return layers;
+}
+
+// Keep common tones. Move other voices to the nearest free notes of the bar's
+// chord, reserving the pitches already held by the other layers.
+function droneVoicing(layers, chord) {
+  const notes = layers.map(layer => layer.interval);
+  for (const [i, target] of notes.entries()) {
+    if (chord.includes(target % 12)) continue;
+    let distance = Infinity;
+    for (let octave = 0; octave <= 24; octave += 12) {
+      for (const pitch of chord) {
+        const candidate = octave + pitch;
+        const delta = Math.abs(candidate - target);
+        if (delta < distance && !notes.includes(candidate)) {
+          notes[i] = candidate;
+          distance = delta;
+        }
+      }
+    }
+  }
+  return notes;
 }
 
 function randomScene(previous, nextBeatAt) {
@@ -485,7 +503,7 @@ function randomScene(previous, nextBeatAt) {
   const padShape = randomShape();
   return {
     tonic, scale, bpm, leadShape, meter, stepsPerBar,
-    drone: randomDrone(bpm, scale, tonic, previous?.drone[0]),
+    drone: randomDrone(bpm, scale, tonic, previous?.drone[0], stepsPerBar * 30 / bpm),
     lead: { rootNote: tonic, shape: leadShape, peak: 0.05, attack: 0.004 + Math.random() * 0.038,
       gate: (7 + Math.floor(Math.random() * 10)) / 16 },
     bass: { rootNote: 29 + (tonic - 29) % 12 + (Math.random() < 0.3 ? 12 : 0),
@@ -767,20 +785,24 @@ function createSynth(audio, mixOutput, monitor) {
     return duration;
   }
 
+  let drone;
   function startDrone(scene, now) {
     space.start(scene.bpm, scene.echo);
     const output = audio.createGain();
     output.connect(mixOutput);
+    const bed = audio.createGain();
+    bed.gain.value = 0;
+    bed.connect(output);
+    const downbeat = Math.max(now, scene.nextBeatAt);
     const layers = scene.drone.map(settings => {
       const swell = audio.createOscillator();
       const phase = 2 * Math.PI * settings.phase;
       swell.setPeriodicWave(audio.createPeriodicWave(
         new Float32Array([0, Math.sin(phase)]), new Float32Array([0, Math.cos(phase)])
       ));
-      swell.frequency.value = 1 / settings.period;
-      swell.start(now);
+      swell.frequency.value = scene.bpm / (settings.bars * scene.stepsPerBar * 30);
+      swell.start(downbeat);
       // A second, softer waveform comes forward in the trough of each swell.
-      // Zero spread locks the phases. A few cents of separation gives a slow chorus.
       function layer(shape, level, direction) {
         const osc = audio.createOscillator();
         const gain = audio.createGain();
@@ -790,16 +812,45 @@ function createSynth(audio, mixOutput, monitor) {
         swell.connect(depth);
         depth.connect(gain.gain);
         osc.setPeriodicWave(timbres[shape]);
-        const cents = settings.detune + (direction < 0 ? settings.spread : 0);
-        osc.frequency.value = frequency(scene.tonic + settings.interval + cents / 100);
+        osc.frequency.value = frequency(scene.tonic + settings.interval);
         osc.connect(gain);
-        gain.connect(output);
-        osc.start(now);
+        gain.connect(bed);
+        osc.start(downbeat);
         return osc;
       }
       return [swell, layer(settings.shape, settings.level, 1), layer(settings.shadow, settings.level / 3, -1)];
     });
+    // Quarter-cycle points always fall on a downbeat.
+    const fadeBars = 4 * Math.max(1, Math.round(scene.drone[0].bars * 1.25 / 4));
+    drone = { bed, layers, bar: -1, fadeBars };
     return { output, sources: layers.flat(), finished: false };
+  }
+
+  function pulseDrone(scene, section, when, position, stepLength) {
+    const { song, meter, stepsPerBar, scale } = scene;
+    if (position === 0) {
+      drone.bar = (drone.bar + 1) % drone.fadeBars;
+      const motif = section.motif;
+      const degrees = [motif.bass[song.step].degree, ...motif.chords[song.step / stepsPerBar]];
+      const pitches = droneVoicing(scene.drone, degrees.map(d => scale.notes[d]));
+      drone.layers.forEach(([, tone, shadow], i) => {
+        const hz = frequency(scene.tonic + pitches[i]);
+        tone.frequency.setValueAtTime(hz, when);
+        shadow.frequency.setValueAtTime(hz, when);
+      });
+    }
+    // The same meter pulses as the drums: e.g. 2+2+3 eighths in 7/8.
+    const next = meter.pulses.find(step => step > position) ?? stepsPerBar;
+    const steps = next - position;
+    const curve = Float32Array.from({ length: 17 }, (_, i) => {
+      const t = i / 16;
+      const bar = drone.bar + (position + t * steps) / stepsPerBar;
+      const dip = (1 - Math.sin(2 * Math.PI * bar / drone.fadeBars)) / 2;
+      const pulse = 1 - 0.1875 * Math.sin(Math.PI * t) ** 2;
+      return 0.8 * (1 - dip * dip) * pulse;
+    });
+    // Leave a small margin so floating-point error cannot overlap the next event.
+    drone.bed.gain.setValueCurveAtTime(curve, when, steps * stepLength * 0.9999);
   }
 
   function fadeDrone(bank, now, fadeTime, onEnded) {
@@ -838,7 +889,7 @@ function createSynth(audio, mixOutput, monitor) {
       const pan = audio.createStereoPanner();
       pan.pan.value = index ? 0.41 : -0.41;
       osc.setPeriodicWave(timbres[scene.pad.shapes[index]]);
-      osc.frequency.value = frequency(scene.tonic + scene.pad.octave + scene.scale.notes[degree] + (index ? 0.05 : -0.05));
+      osc.frequency.value = frequency(scene.tonic + scene.pad.octave + scene.scale.notes[degree]);
       env.gain.setValueCurveAtTime(chordEnvelope, when, duration);
       osc.connect(env);
       env.connect(ambience);
@@ -940,6 +991,7 @@ function createSynth(audio, mixOutput, monitor) {
   function playBeat(scene, section, when, position, beatLength, pulse) {
     const drumPattern = section.motif.drums[Math.floor(scene.song.step / scene.stepsPerBar)];
     const stepLength = beatLength / 2;
+    if (pulse) pulseDrone(scene, section, when, position, stepLength);
     const hasKick = section.stripped ? position === 0 : drumPattern.kicks[position];
     const hasSnare = !section.stripped && drumPattern.snares[position];
     if (pulse || hasKick || hasSnare) monitor.queueBeat(when, pulse, hasKick, hasSnare);
