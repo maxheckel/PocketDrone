@@ -6,34 +6,94 @@
 
 namespace pocket_sound {
 constexpr int rate = 32000;
-enum Wave : uint8_t { Sine, Triangle, Sawtooth, Square, Organ, Glass, Reed, Pulse, waveCount };
+// Consecutive triples are related waveform families. Generated voices have
+// dedicated slots so the singer, drums and backing instruments never change.
+enum Wave : uint8_t {
+  Sine, Triangle, Flute,
+  Square, Clarinet, Pipe,
+  Sawtooth, Pulse, Brass,
+  Drawbar, Organ, Choir,
+  Reed, StringTone, Vowel,
+  Glass, Tine, Chime,
+  presetCount, CustomLead = presetCount, CustomAnswer, CustomLeadEdge,
+  CustomBass, CustomBassEdge, CustomDrone, CustomShadow, waveCount
+};
 inline int16_t waves[waveCount][1024];
+
+inline uint8_t related(int shape) { return (shape / 3) * 3 + random(3); }
+
+inline uint8_t chooseTone(bool bass, int a, int b = -1, int c = -1, int d = -1) {
+  constexpr uint8_t lows[] = {Sine, Triangle, Square, Clarinet, Sawtooth, Pulse, Brass, Drawbar, Reed, StringTone, Glass, Tine};
+  uint8_t pool[presetCount];
+  int count = 0;
+  for (int i = 0; i < (bass ? int(sizeof(lows)) : int(presetCount)); ++i) {
+    const int shape = bass ? lows[i] : i;
+    bool skip = false;
+    for (int avoid : {a, b, c, d}) {
+      if (avoid >= 0 && avoid / 3 == shape / 3) skip = true;
+    }
+    if (!skip) pool[count++] = shape;
+  }
+  return pool[random(count)];
+}
+
+inline void buildWave(int shape, const float *partials) {
+  // Sine harmonics have odd symmetry. Compute half a cycle once per patch.
+  static float half[512];
+  float peak = 0;
+  for (int i = 1; i < 512; ++i) {
+    float value = 0;
+    for (int h = 1; h <= 8; ++h) value += partials[h - 1] * waves[Sine][i * h % 1024];
+    half[i] = value;
+    peak = fmaxf(peak, fabsf(value));
+  }
+  const float scale = 32767 / peak;
+  for (int i = 1; i < 512; ++i) {
+    const int value = lroundf(half[i] * scale);
+    waves[shape][i] = value;
+    waves[shape][1024 - i] = -value;
+  }
+}
+
+inline void generateWave(int shape, bool bass = false) {
+  const int focus = random(2, bass ? 6 : 9);
+  const float brightness = random(320, 1001) * (bass ? 0.00072f : 0.001f);
+  const float rolloff = random(350, 1701) * 0.001f;
+  const float even = random(1001) * 0.001f;
+  float partials[8] = {bass ? 1.0f : random(720, 1001) * 0.001f};
+  for (int h = 2; h <= 8; ++h) {
+    float weight = random(651) * 0.001f * powf(2.0f / h, rolloff) * (h % 2 ? 1 - even : even);
+    if (h == focus) weight += 0.8f;
+    partials[h - 1] = (random(2) ? brightness : -brightness) * weight;
+  }
+  buildWave(shape, partials);
+}
 
 inline void buildWaves() {
   // Keep a pure sine for tuning, the singer, volume cues and slow modulation.
-  for (int i = 0; i < 1024; ++i) waves[0][i] = lroundf(32767 * sinf(i * TWO_PI / 1024));
+  for (int i = 0; i < 1024; ++i) waves[Sine][i] = lroundf(32767 * sinf(i * TWO_PI / 1024));
   // Up to eight harmonics stay below Nyquist even for MIDI 94.
   constexpr float partials[][8] = {
-    {1, 0, -0.18f, 0, 0.05f, 0, -0.02f},
-    {1, 0.54f, 0.32f, 0.22f, 0.16f, 0.11f, 0.08f, 0.05f},
-    {1, 0, 0.42f, 0, 0.22f, 0, 0.12f},
-    {0.66f, 1, 0, 0.45f, 0, 0, 0, 0.10f},
-    {1, 0.08f, 0, 0, 0.42f, 0, 0, 0.19f},
-    {0.8f, -0.24f, 0.73f, 0.21f, 0, -0.12f},
-    {1, 0.72f, 0.19f, -0.21f, -0.24f, -0.11f, 0.04f, 0.10f}
+    {1, 0, -0.18f, 0, 0.05f, 0, -0.02f},  // triangle
+    {1, 0.23f, 0.04f, 0, -0.05f},  // flute
+    {1, 0, 0.42f, 0, 0.22f, 0, 0.12f},  // square
+    {1, 0.035f, 0.86f, 0, -0.26f, 0, 0.12f},  // clarinet
+    {1, 0, -0.56f, 0, 0.28f, 0, -0.14f},  // pipe
+    {1, 0.54f, 0.32f, 0.22f, 0.16f, 0.11f, 0.08f, 0.05f},  // sawtooth
+    {1, 0.72f, 0.19f, -0.21f, -0.24f, -0.11f, 0.04f, 0.1f},  // pulse
+    {1, 0.84f, 0.65f, 0.55f, 0.4f, 0.28f, 0.18f, 0.12f},  // brass
+    {1, 0.82f, 0, -0.28f, 0, 0.16f},  // drawbar
+    {0.66f, 1, 0, 0.45f, 0, 0, 0, 0.1f},  // organ
+    {0.74f, 1, -0.14f, 0, 0, 0.32f, 0, -0.21f},  // choir
+    {0.8f, -0.24f, 0.73f, 0.21f, 0, -0.12f},  // reed
+    {1, -0.53f, 0.08f, 0.33f, -0.24f, 0.19f, 0.22f, -0.13f},  // string
+    {0.88f, 0.14f, -0.21f, 0.92f, 0.46f, 0, -0.14f},  // vowel
+    {1, 0.08f, 0, 0, 0.42f, 0, 0, 0.19f},  // glass
+    {1, 0, 0, -0.11f, 0, 0.12f, 0.58f},  // tine
+    {0.82f, 0, -0.16f, 0.53f, 0, -0.09f, 0, 0.51f},  // chime
   };
-  static_assert(sizeof(partials) / sizeof(partials[0]) == waveCount - 1);
-  for (int shape = 0; shape < waveCount - 1; ++shape) {
-    float peak = 0;
-    for (int pass = 0; pass < 2; ++pass) {
-      for (int i = 0; i < 1024; ++i) {
-        float value = 0;
-        for (int h = 1; h <= 8; ++h) value += partials[shape][h - 1] * waves[0][i * h % 1024];
-        if (!pass) peak = fmaxf(peak, fabsf(value));
-        else waves[shape + 1][i] = lroundf(value * (32767 / peak));
-      }
-    }
-  }
+  static_assert(sizeof(partials) / sizeof(partials[0]) == presetCount - 1);
+  for (int shape = 1; shape < presetCount; ++shape) buildWave(shape, partials[shape - 1]);
 }
 
 struct Osc {
@@ -137,6 +197,68 @@ struct Reflection {
   }
 };
 
+// One effect for one or two whole bars. Reuse the existing stereo delay and
+// reverb lines as sends so tails survive the fade without extra audio buffers.
+struct BarEffects {
+  enum Kind { Phaser, Wah, Delay, Reverb, kinds };
+  int kind;
+  uint32_t nextBar, frame, length, cycles;
+  float depth, low, band, memory[4];
+  bool reverse;
+
+  void reset() {
+    kind = -1;
+    frame = length = 0;
+    nextBar = random(2, 4);
+  }
+
+  void downbeat(uint32_t bar, uint32_t frames, int pulses) {
+    if (bar != nextBar) return;
+    int pick = random(kind < 0 ? kinds : kinds - 1);
+    kind = pick + (kind >= 0 && pick >= kind);
+    const int bars = random(1, 3);
+    nextBar += bars + random(2, 6);
+    frame = 0;
+    length = frames * bars;
+    depth = random(700, 1001) * 0.001f;
+    const int speeds[] = {1, 2, pulses};
+    cycles = kind == Wah ? bars * speeds[random(3)] : 1;
+    reverse = random(2);
+    low = band = 0;
+    std::fill_n(memory, 4, 0.0f);
+  }
+
+  int process(int signal, int &delaySend, int &roomSend) {
+    if (frame >= length) return 0;
+    const float gain = depth * min(1.0f, min(frame, length - frame) * 8.0f / length);
+    const uint32_t pos = frame++;
+    if (kind == Delay) {
+      delaySend = int(gain * signal);
+      return 0;
+    }
+    if (kind == Reverb) {
+      roomSend = int(gain * 1.7f * signal);
+      return 0;
+    }
+    const int phase = int(pos * cycles * 1024 / length);
+    const float sweep = 0.5f + (reverse ? 1 : -1) * waves[Sine][(phase + 256) & 1023] / 65536.0f;
+    if (kind == Wah) {
+      const float freq = 0.065f + 0.38f * sweep;
+      low += freq * band;
+      band += freq * (signal - low - 0.52f * band);
+      return int(gain * (0.86f * band - 0.62f * signal));
+    }
+    float filtered = signal;
+    const float coefficient = 0.96f - 0.40f * sweep;
+    for (float &state : memory) {
+      const float out = state - coefficient * filtered;
+      state = filtered + coefficient * out;
+      filtered = out;
+    }
+    return int((filtered - signal) * gain * 0.5f);
+  }
+};
+
 struct Space {
   void reset(int beat) {
     // Halve slow beats so the longest echo fits in 30,000 frames.
@@ -152,11 +274,12 @@ struct Space {
     d.reset();
   }
 
-  void process(int melody, int ambience, int &left, int &right) {
+  void process(int melody, int ambience, int &left, int &right, int delaySend) {
     const int early = echo[index < shortTap ? index + length - shortTap : index - shortTap];
     const int late = echo[index];
-    filtered += (melody + late / 3 - filtered) / 3;
-    echo[index] = filtered;
+    const int extra = delaySend ? delaySend * 11 / (mix * 2) : 0;
+    filtered += (melody + extra + late / 3 - filtered) / 3;
+    echo[index] = constrain(filtered, -32768, 32767);
     if (++index == length) index = 0;
     const int l = (early * 4 + late) * mix / 64;
     const int r = (late * 4 + early) * mix / 64;

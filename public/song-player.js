@@ -1,4 +1,4 @@
-function createSongPlayer(audio, analyser, monitor) {
+function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed') {
   let scene;
   let playbackRequested = false;
   let noteTimer;
@@ -29,7 +29,7 @@ function createSongPlayer(audio, analyser, monitor) {
     fadingTrack = currentTrack;
     if (fadingTrack) fadeTrack(fadingTrack, startsAt, fadeSeconds, 0);
 
-    scene = randomScene(scene, startsAt + leadIn);
+    scene = randomScene(scene, startsAt + leadIn, voiceMode);
     if (fadingTrack) scene.nextWordAt = Math.max(scene.nextWordAt, startsAt + fadeSeconds + 1.5);
     const output = audio.createGain();
     output.gain.value = 0;

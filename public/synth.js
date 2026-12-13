@@ -29,16 +29,50 @@ const timeSignatures = [
 const harmonics = {
   sine: [1],
   triangle: [1, 0, -0.18, 0, 0.05, 0, -0.02],
-  sawtooth: [1, 0.54, 0.32, 0.22, 0.16, 0.11, 0.08, 0.05],
+  flute: [1, 0.23, 0.04, 0, -0.05],
   square: [1, 0, 0.42, 0, 0.22, 0, 0.12],
-  organ: [0.66, 1, 0, 0.45, 0, 0, 0, 0.10],
-  glass: [1, 0.08, 0, 0, 0.42, 0, 0, 0.19],
+  clarinet: [1, 0.035, 0.86, 0, -0.26, 0, 0.12],
+  pipe: [1, 0, -0.56, 0, 0.28, 0, -0.14],
+  sawtooth: [1, 0.54, 0.32, 0.22, 0.16, 0.11, 0.08, 0.05],
+  pulse: [1, 0.72, 0.19, -0.21, -0.24, -0.11, 0.04, 0.1],
+  brass: [1, 0.84, 0.65, 0.55, 0.4, 0.28, 0.18, 0.12],
+  drawbar: [1, 0.82, 0, -0.28, 0, 0.16],
+  organ: [0.66, 1, 0, 0.45, 0, 0, 0, 0.1],
+  choir: [0.74, 1, -0.14, 0, 0, 0.32, 0, -0.21],
   reed: [0.8, -0.24, 0.73, 0.21, 0, -0.12],
-  pulse: [1, 0.72, 0.19, -0.21, -0.24, -0.11, 0.04, 0.10]
+  string: [1, -0.53, 0.08, 0.33, -0.24, 0.19, 0.22, -0.13],
+  vowel: [0.88, 0.14, -0.21, 0.92, 0.46, 0, -0.14],
+  glass: [1, 0.08, 0, 0, 0.42, 0, 0, 0.19],
+  tine: [1, 0, 0, -0.11, 0, 0.12, 0.58],
+  chime: [0.82, 0, -0.16, 0.53, 0, -0.09, 0, 0.51]
 };
 const waveformNames = Object.keys(harmonics);
+const families = [
+  ['sine', 'triangle', 'flute'],
+  ['square', 'clarinet', 'pipe'],
+  ['sawtooth', 'pulse', 'brass'],
+  ['drawbar', 'organ', 'choir'],
+  ['reed', 'string', 'vowel'],
+  ['glass', 'tine', 'chime']
+];
+const family = Object.fromEntries(families.flatMap(group => group.map(name => [name, group])));
+const bassShapes = ['sine', 'triangle', 'square', 'clarinet', 'sawtooth', 'pulse', 'brass',
+  'drawbar', 'reed', 'string', 'glass', 'tine'];
+const padShapes = ['sine', 'triangle', 'sawtooth', 'square', 'organ', 'glass', 'reed', 'pulse'];
 const choose = list => list[Math.floor(Math.random() * list.length)];
-const randomShape = except => choose(waveformNames.filter(name => name !== except));
+
+function chooseTone(pool, ...avoid) {
+  const excluded = avoid.map(shape => family[shape]);
+  return choose(pool.filter(shape => !excluded.includes(family[shape])));
+}
+
+function attackTone(...avoid) {
+  return {
+    edge: chooseTone(waveformNames, ...avoid),
+    sweep: 0.05 + Math.random() * 0.15,
+    depth: 0.25 + Math.random() * 0.45
+  };
+}
 
 const wordBank = [
   { word: 'horizon', phonemes: ['h', 'schwa', 'r', 'eye', 'z', 'schwa', 'n'], stressedVowel: 3 },
@@ -484,13 +518,16 @@ function randomDrone(bpm, scale, tonic, previous, barSeconds) {
   const levels = choose([[33, 24], [28, 20, 15], [25, 18, 14, 11]]);
   const tempoBias = 1 + (bpm - 48) / 46;
   const phase = Math.random();
+  // Related layers give each song a clear drone timbre even with four voices.
+  const primary = chooseTone(waveformNames, previous?.shape);
+  const secondary = chooseTone(waveformNames, primary);
   return levels.map((level, index) => {
-    const shape = randomShape(index === 0 ? previous?.shape : undefined);
+    const shape = index ? choose(family[primary]) : primary;
     const interval = intervals[index];
     const seconds = 24 - 4 * index + 54 * Math.random() ** tempoBias;
     const bars = 2 * Math.max(2, Math.round(seconds / (2 * barSeconds)));
     return {
-      interval, shape, shadow: randomShape(shape),
+      interval, shape, shadow: index ? choose(family[secondary]) : secondary,
       bars, phase: 0.25 + Math.floor((phase + index / levels.length) * bars) / bars,
       level: level * (tonic + interval >= 60 ? 0.62 : 1) / 1024
     };
@@ -518,7 +555,32 @@ function droneVoicing(layers, chord) {
   return notes;
 }
 
-function randomScene(previous, nextBeatAt) {
+// Build new instruments directly from signed harmonic strengths. A prominent
+// partial and the even/odd balance give each spectrum its own character.
+function randomPartials(bass = false) {
+  const focus = 2 + Math.floor(Math.random() * (bass ? 4 : 7));
+  const brightness = (0.32 + Math.random() * 0.68) * (bass ? 0.72 : 1);
+  const rolloff = 0.35 + Math.random() * 1.35;
+  const even = Math.random();
+  const partials = [bass ? 1 : 0.72 + Math.random() * 0.28];
+  for (let h = 2; h <= 8; ++h) {
+    let weight = 0.65 * Math.random() * (2 / h) ** rolloff * (h % 2 ? 1 - even : even);
+    if (h === focus) weight += 0.8;
+    partials.push((Math.random() < 0.5 ? 1 : -1) * brightness * weight);
+  }
+  return partials;
+}
+
+function generatedVoices(mode) {
+  const use = () => mode === 'generated' || (mode !== 'presets' && Math.random() < 0.5);
+  return {
+    lead: use() ? [randomPartials(), randomPartials(), randomPartials()] : null,
+    bass: use() ? [randomPartials(true), randomPartials(true)] : null,
+    drone: use() ? [randomPartials(), randomPartials()] : null
+  };
+}
+
+function randomScene(previous, nextBeatAt, voiceMode = 'mixed') {
   const bpm = 48 + Math.floor(Math.random() * (240 - 48 + 1));
   const tonic = 36 + Math.floor(Math.random() * 12);
   const scaleChoices = scaleOptions.filter(option => option !== previous?.scale);
@@ -526,8 +588,10 @@ function randomScene(previous, nextBeatAt) {
   const meterChoices = timeSignatures.filter(option => option !== previous?.meter);
   const meter = meterChoices[Math.floor(Math.random() * meterChoices.length)];
   const stepsPerBar = meter.numerator * 8 / meter.denominator;
-  const leadShape = randomShape(previous?.leadShape);
-  const answer = randomShape(leadShape);
+  const drone = randomDrone(bpm, scale, tonic, previous?.drone[0], stepsPerBar * 30 / bpm);
+  const leadShape = chooseTone(waveformNames, previous?.leadShape, drone[0].shape);
+  const answer = chooseTone(waveformNames, leadShape, drone[0].shape);
+  const bassShape = chooseTone(bassShapes, previous?.bass.shape, leadShape, answer, drone[0].shape);
   const groove = randomGroove(meter, stepsPerBar, bpm);
   const starts = scale.notes.map((_, degree) => degree).slice(1);
   const count = 3 + Math.floor(Math.random() * 3);
@@ -537,23 +601,25 @@ function randomScene(previous, nextBeatAt) {
     return randomMotif(start, scale, meter, stepsPerBar, bpm, groove, shape);
   });
   const octave = choose([1, 2, 3].filter(value => value !== previous?.song.octave));
-  const padShape = randomShape();
+  const padShape = choose(padShapes);
   return {
     tonic, scale, bpm, leadShape, meter, stepsPerBar,
-    drone: randomDrone(bpm, scale, tonic, previous?.drone[0], stepsPerBar * 30 / bpm),
-    lead: { rootNote: tonic, shape: leadShape, peak: 0.05, attack: 0.004 + Math.random() * 0.038,
+    drone,
+    lead: { rootNote: tonic, shape: leadShape, ...attackTone(leadShape, answer),
+      peak: 0.05, attack: 0.004 + Math.random() * 0.038,
       gate: (7 + Math.floor(Math.random() * 10)) / 16 },
     bass: { rootNote: 29 + (tonic - 29) % 12 + (Math.random() < 0.12 ? 12 : 0),
-      shape: choose(['sine', 'triangle', 'organ', 'square', 'sawtooth']),
+      shape: bassShape, ...attackTone(bassShape),
       peak: 1 / 15, attack: 0.005 + Math.random() * 0.025, gate: (9 + Math.floor(Math.random() * 6)) / 16 },
-    pad: { shapes: [padShape, randomShape(padShape)], octave: choose([0, 12, 12, 24]),
+    pad: { shapes: [padShape, choose(padShapes.filter(shape => shape !== padShape))], octave: choose([0, 12, 12, 24]),
       chance: 0.25 + Math.random() * 0.70 },
     echo: { time: choose([0.5, 0.75, 1]), level: 0.13 + Math.random() * 0.24 },
     song: { groove, clock: 0, motifs, octave, sections: arrangeMotifs(motifs, octave, scale.notes.length, groove), section: 0, step: 0 },
     drumSet: randomDrumSet(),
     swing: meter.denominator === 4 ? 0.05 + Math.random() * 0.06 : 0,
     nextBeatAt,
-    nextWordAt: nextBeatAt + 6 + Math.random() * 14
+    nextWordAt: nextBeatAt + 6 + Math.random() * 14,
+    generated: generatedVoices(voiceMode)
   };
 }
 
@@ -642,7 +708,8 @@ function whenSourceEnds(source, cleanup) {
 function createSpace(audio, output) {
   const input = audio.createGain();
   const feedback = [];
-  function reflection(delayTime, pan, level, decay, cutoff) {
+  const delay = audio.createGain(), room = audio.createGain();
+  function reflection(extra, delayTime, pan, level, decay, cutoff) {
     const line = audio.createDelay(1);
     const filter = audio.createBiquadFilter();
     const repeat = audio.createGain();
@@ -655,6 +722,7 @@ function createSpace(audio, output) {
     wet.gain.value = level;
     stereo.pan.value = pan;
     input.connect(line);
+    extra.connect(line);
     line.connect(filter);
     filter.connect(repeat);
     repeat.connect(line);
@@ -664,27 +732,101 @@ function createSpace(audio, output) {
     stereo.connect(output);
   }
   return {
-    input,
+    input, delay, room,
     start(bpm, echo) {
       const beat = (bpm < 80 ? 30 : 60) / bpm;
-      reflection(beat * echo.time, -0.69, echo.level, 0.29, 2400);
-      reflection(beat * 1.25, 0.69, echo.level, 0.29, 2100);
-      reflection(0.043, -0.46, 0.19, 0.59, 3100);
-      reflection(0.067, 0.46, 0.19, 0.55, 2700);
+      reflection(delay, beat * echo.time, -0.69, echo.level, 0.29, 2400);
+      reflection(delay, beat * 1.25, 0.69, echo.level, 0.29, 2100);
+      reflection(room, 0.043, -0.46, 0.19, 0.59, 3100);
+      reflection(room, 0.067, 0.46, 0.19, 0.55, 2700);
     },
     stop() {
       input.disconnect();
+      delay.disconnect();
+      room.disconnect();
       for (const repeat of feedback) repeat.disconnect();
     }
   };
 }
 
-function createSynth(audio, mixOutput, monitor) {
-  const timbres = {};
-  for (const [shape, partials] of Object.entries(harmonics)) {
-    timbres[shape] = audio.createPeriodicWave(new Float32Array(partials.length + 1), new Float32Array([0, ...partials]));
+// One rack per song. Schedule whole phrases on the music clock so pause and
+// crossfades work without a wall-clock timer or a new graph for every bar.
+function createBarEffects(audio, output, space) {
+  const input = audio.createGain();
+  const dry = audio.createGain();
+  input.connect(dry);
+  dry.connect(output);
+  function filter(source, type, q) {
+    const node = audio.createBiquadFilter();
+    node.type = type;
+    node.Q.value = q;
+    source.connect(node);
+    return node;
   }
+  const wah = filter(input, 'bandpass', 1.92);
+  const phaseA = filter(input, 'allpass', 0.5);
+  const phaseB = filter(phaseA, 'allpass', 0.5);
+  function send(source, target) {
+    const level = audio.createGain();
+    level.gain.value = 0;
+    source.connect(level);
+    level.connect(target);
+    return level.gain;
+  }
+  const wet = {
+    phaser: send(phaseB, output), wah: send(wah, output),
+    delay: send(input, space.delay), reverb: send(input, space.room)
+  };
+  let nextBar = choose([2, 3]);
+  let kind;
+  function downbeat(when, scene) {
+    const bar = scene.song.clock / scene.stepsPerBar;
+    if (bar !== nextBar) return;
+    kind = choose(Object.keys(wet).filter(name => name !== kind));
+    const bars = choose([1, 2]);
+    nextBar += bars + 2 + Math.floor(Math.random() * 4);
+    const duration = bars * scene.stepsPerBar * 30 / scene.bpm;
+    const depth = 0.7 + 0.3 * Math.random();
+    const cycles = kind === 'wah' ? bars * choose([1, 2, scene.meter.pulses.length]) : 1;
+    const reverse = Math.random() < 0.5;
+    function ramp(param, base, amount) {
+      const edge = duration / 8;
+      param.setValueAtTime(base, when);
+      param.linearRampToValueAtTime(base + depth * amount, when + edge);
+      param.setValueAtTime(base + depth * amount, when + duration - edge);
+      param.linearRampToValueAtTime(base, when + duration);
+    }
+    if (kind === 'delay' || kind === 'reverb') {
+      // Fade the sends, leaving existing echoes and room reflections to decay.
+      ramp(wet[kind], 0, kind === 'delay' ? 0.34 / scene.echo.level : 1.7);
+      return;
+    }
+    const phaser = kind === 'phaser';
+    ramp(dry.gain, 1, phaser ? -0.5 : -0.62);
+    ramp(wet[kind], 0, phaser ? 0.5 : 1.65);
+    const curve = Float32Array.from({ length: cycles * 64 + 1 }, (_, i) => {
+      const sweep = 0.5 + (reverse ? 0.5 : -0.5) * Math.cos(2 * Math.PI * i / 64);
+      return phaser ? 210 + 2650 * sweep : 330 + 1940 * sweep;
+    });
+    for (const node of phaser ? [phaseA, phaseB] : [wah]) {
+      node.frequency.setValueCurveAtTime(curve, when, duration);
+    }
+  }
+  return { input, downbeat };
+}
+
+// Presets can be reused across randomizations in the same AudioContext.
+const presetBanks = new WeakMap();
+
+function createSynth(audio, mixOutput, monitor) {
+  const wave = partials => audio.createPeriodicWave(new Float32Array(partials.length + 1), new Float32Array([0, ...partials]));
+  if (!presetBanks.has(audio)) {
+    presetBanks.set(audio, Object.fromEntries(Object.entries(harmonics).map(([name, partials]) => [name, wave(partials)])));
+  }
+  const timbres = presetBanks.get(audio);
+  const custom = new Map();
   const space = createSpace(audio, mixOutput);
+  const effects = createBarEffects(audio, mixOutput, space);
   const ambience = audio.createGain();
   ambience.gain.value = 0.28;
   ambience.connect(space.input);
@@ -834,9 +976,21 @@ function createSynth(audio, mixOutput, monitor) {
 
   let drone;
   function startDrone(scene, now) {
+    // Compile each spectrum once per track. Other instruments can use the same
+    // preset names without inheriting a lead or bass override.
+    const { lead, bass, generated } = scene;
+    if (generated.lead) {
+      const [theme, answer, edge] = generated.lead.map(wave);
+      custom.set(lead, { [lead.shape]: theme, [scene.song.motifs[1].shape]: answer, [lead.edge]: edge });
+    }
+    if (generated.bass) {
+      const [body, edge] = generated.bass.map(wave);
+      custom.set(bass, { [bass.shape]: body, [bass.edge]: edge });
+    }
+    const droneWaves = generated.drone?.map(wave);
     space.start(scene.bpm, scene.echo);
     const output = audio.createGain();
-    output.connect(mixOutput);
+    output.connect(effects.input);
     const bed = audio.createGain();
     bed.gain.value = 0;
     bed.connect(output);
@@ -858,14 +1012,14 @@ function createSynth(audio, mixOutput, monitor) {
         depth.gain.value = direction * level / 2;
         swell.connect(depth);
         depth.connect(gain.gain);
-        osc.setPeriodicWave(timbres[shape]);
+        osc.setPeriodicWave(droneWaves ? droneWaves[direction > 0 ? 0 : 1] : timbres[shape]);
         osc.frequency.value = frequency(scene.tonic + settings.interval);
         osc.connect(gain);
         gain.connect(bed);
         osc.start(downbeat);
         return osc;
       }
-      return [swell, layer(settings.shape, settings.level, 1), layer(settings.shadow, settings.level / 3, -1)];
+      return [swell, layer(settings.shape, settings.level * 7 / 8, 1), layer(settings.shadow, settings.level / 2, -1)];
     });
     // Quarter-cycle points always fall on a downbeat.
     const fadeBars = 4 * Math.max(1, Math.round(scene.drone[0].bars * 1.25 / 4));
@@ -913,20 +1067,35 @@ function createSynth(audio, mixOutput, monitor) {
   }
 
   function pluck(midi, when, duration, voice, velocity, send, shape = voice.shape) {
-    const osc = audio.createOscillator();
     const env = audio.createGain();
-    osc.setPeriodicWave(timbres[shape]);
-    osc.frequency.value = frequency(midi);
+    const hz = frequency(midi);
+    const bank = custom.get(voice) ?? timbres;
+    // Phase-locked oscillators crossfade from an attack color to the sustained note.
+    function layer(name, start, end) {
+      const osc = audio.createOscillator();
+      osc.setPeriodicWave(bank[name]);
+      osc.frequency.value = hz;
+      if (start === end) {
+        osc.connect(env);
+      } else {
+        const blend = audio.createGain();
+        blend.gain.setValueAtTime(start, when);
+        blend.gain.linearRampToValueAtTime(end, when + voice.sweep);
+        osc.connect(blend);
+        blend.connect(env);
+      }
+      osc.start(when);
+      osc.stop(when + (end ? duration : Math.min(duration, voice.sweep)));
+    }
+    layer(shape, 1 - (voice.depth ?? 0), 1);
+    if (voice.edge) layer(voice.edge, voice.depth, 0);
     env.gain.setValueAtTime(0, when);
     const peak = voice.peak * velocity;
     env.gain.linearRampToValueAtTime(peak, when + Math.min(voice.attack, duration * 0.2));
     env.gain.linearRampToValueAtTime(peak * 0.375, when + duration / 2);
     env.gain.linearRampToValueAtTime(0, when + duration);
-    osc.connect(env);
-    env.connect(voice.output ?? mixOutput);
+    env.connect(voice.output ?? (send ? effects.input : mixOutput));
     if (send) env.connect(space.input);
-    osc.start(when);
-    osc.stop(when + duration);
   }
 
   function playChord(scene, chord, when, duration) {
@@ -1039,12 +1208,12 @@ function createSynth(audio, mixOutput, monitor) {
   function guitar(shape, pan, peak) {
     const output = audio.createStereoPanner();
     output.pan.value = pan;
-    output.connect(mixOutput);
+    output.connect(effects.input);
     return { shape, output, peak, attack: 0.002 };
   }
   const guitars = [guitar('sawtooth', -0.41, 0.073), guitar('pulse', 0.41, 0.058)];
-  const horns = [{ shape: 'reed', peak: 1 / 21, attack: 0.015 },
-                 { shape: 'sawtooth', peak: 1 / 26, attack: 0.019 }];
+  const horns = [{ shape: 'reed', output: effects.input, peak: 1 / 21, attack: 0.015 },
+                 { shape: 'sawtooth', output: effects.input, peak: 1 / 26, attack: 0.019 }];
 
   function playGroove(scene, section, when, position, duration, pulse) {
     const { song, scale, tonic, stepsPerBar } = scene;
@@ -1086,6 +1255,7 @@ function createSynth(audio, mixOutput, monitor) {
     const drumPattern = song.groove.drums[Math.floor(song.clock / stepsPerBar) % 2];
     const stripped = section.energy === 0;
     const stepLength = beatLength / 2;
+    if (position === 0) effects.downbeat(when, scene);
     if (pulse) pulseDrone(scene, section, when, position, stepLength);
     const hasKick = stripped ? position === 0 : drumPattern.kicks[position];
     const fill = song.step === section.motif.length - 1 && section.energy !== 1;

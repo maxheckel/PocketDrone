@@ -2,7 +2,7 @@
 
 A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap **BOOTSEL** once while it plays for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter.
 
-Each drone has two to four layers. Each layer blends two of eight waveforms at the same pitch. At the start of each bar, notes shared with the next chord keep ringing and the others move to nearby chord tones. A gentle pulse follows the meter, including the 2+2+3 grouping in 7/8. The layers fade to silence together and return over several bars. Faster tempos favor shorter swells.
+Each drone has two to four layers. Each layer blends two waveforms at the same pitch. At the start of each bar, notes shared with the next chord keep ringing and the others move to nearby chord tones. A gentle pulse follows the meter, including the 2+2+3 grouping in 7/8. The layers fade to silence together and return over several bars. Faster tempos favor shorter swells.
 
 Tap twice quickly to raise the volume or tap twice about a second apart to lower it. Each follow-up tap within 320 milliseconds raises the volume by 10 points and plays a high beep. Slower follow-ups within 1.5 seconds lower it by 10 points and play a low beep. A single tap starts the song change after 1.5 seconds. Playback starts at 80% volume.
 
@@ -14,7 +14,22 @@ The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, wh
 
 The first bar leaves room for the rhythm section. Two horn voices answer the lead in its rests, then play a pair of accents before the band drops back to a lighter version of the theme. The layers build up again, and the middle sections reshuffle on the next pass.
 
-Each new song changes the starting octave and waveform of both the lead and the main drone. The lead switches between two sounds tied to recurring motifs. The bass has five possible waveforms and two registers. Each song varies note lengths, attack, drum density, and the timing and strength of stereo echoes. Quarter-note meters get a little swing. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Tap BOOTSEL to start a new song sooner.
+The lead and drone change register between songs. The bass has two registers. Each song varies note lengths, attack, drum density, and the timing and strength of stereo echoes. Quarter-note meters get a little swing. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Tap BOOTSEL to start a new song sooner.
+
+## Instrument sounds and effects
+
+By default the lead, bass and drone each have an independent 50% chance of getting freshly generated waveforms. The synth picks a prominent harmonic, varies how quickly higher harmonics fall off, and changes the strength and sign of each one. The bass keeps a strong fundamental. Preset sounds come from six families with 18 shapes, including 12 suitable for bass. The lead and bass crossfade from an attack waveform into the body of each note. The same riff keeps its sound when it returns.
+
+The lead, guitars, horns and drone occasionally share a phaser, wah, beat-timed delay or reverb. Each effect fades in and out over one or two bars. The next effect waits two to five bars, while the previous echoes decay. The bass, drums and vocals stay out of this effects mix.
+
+Use these options to choose the waveform source for the lead, bass and drone. The rest of the band keeps its usual sounds.
+
+| Player | Mixed (default) | Always generated | Presets only |
+| --- | --- | --- | --- |
+| Web address | `?voices=mixed` | `?voices=generated` | `?voices=presets` |
+| Python renderer | `--voices mixed` | `--voices generated` | `--voices presets` |
+| Pi 5 environment variable | `POCKET_DRONE_VOICES=mixed` | `POCKET_DRONE_VOICES=generated` | `POCKET_DRONE_VOICES=presets` |
+| Pico sketch, set `generatedVoicePercent` before compiling | 50 | 100 | 0 |
 
 The Pico synthesizes occasional sung words and short phrases from the same vocabulary as the web player. It sings in the current scale and starts each phrase on a beat. The first phrase waits a randomly chosen 6–20 seconds before entering on a beat. If you edit the web lyric tables, run `node scripts/generate-pico-lyrics.cjs` to refresh the Pico's pronunciation tables before compiling.
 
@@ -49,7 +64,7 @@ Enable `dtparam=spi=on`, `dtoverlay=hifiberry-dac`, and `gpio=25=op,dh` in the P
 
 ## Hear a closer preview on your computer
 
-Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
+Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. Listen for reverb at 7 seconds, delay at 18, phaser at 36 and wah at 52. Keep the seed and switch between `--voices presets` and `--voices generated` to hear the same performance with different instruments. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
 
 ## Bluetooth headphones
 

@@ -147,7 +147,7 @@ async function main() {
       if (beats.length >= 16) beats.shift();
       beats.push({ when, pulse, kick, snare });
     }
-  });
+  }, process.env.POCKET_DRONE_VOICES);
 
   async function setPlaying(next) {
     if (next) await audio.resume();
