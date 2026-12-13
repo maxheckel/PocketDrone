@@ -14,7 +14,12 @@ constexpr int button = 15;
 pocket_voice::Voice<rate> singer(pocket_sound::waves[0]);
 pocket_sound::Drums kit;
 pocket_sound::Space space;
-Osc droneTones[3], droneSwells[3], padA, padB;
+constexpr int maxDroneLayers = 4;
+Osc droneTones[maxDroneLayers], droneShadows[maxDroneLayers], droneSwells[maxDroneLayers];
+int droneCount, droneOctave = -1, droneLevels[maxDroneLayers];
+Osc padA, padB;
+int padOctave, padChance, drumDensity;
+bool padActive;
 uint32_t beat, beatRemaining = 0;
 uint32_t framesPerBar, barFrame;
 int swing;
@@ -80,7 +85,7 @@ struct Bar {
 };
 
 struct Motif {
-  uint8_t length;
+  uint8_t length, shape;
   PhraseNote lead[maxMotifSteps], bass[maxMotifSteps];
   Bar measures[maxMotifBars];
   void randomize(int start);
@@ -101,11 +106,12 @@ struct MelodyVoice {
   Osc osc;
   int rootNote;
   uint16_t peak;
-  uint32_t duration, remaining;
+  uint32_t duration, remaining, attackLength;
+  int gate;
 
   void reset(int root, uint8_t shape);
   void playNote(int degree, int octave, uint32_t samples, uint16_t notePeak = 256);
-  int sample(uint32_t attackLength);
+  int sample();
 };
 MelodyVoice lead, bass;
 
@@ -134,10 +140,10 @@ void Bar::randomize() {
   for (int step = 0; step < stepsPerBar; ++step) {
     const uint16_t bit = 1u << step;
     const bool pulse = meter->pulses & bit;
-    if (step == 0 || step == meter->secondaryKick || random(100) < (pulse ? 42 : 16)) kicks |= bit;
+    if (step == 0 || step == meter->secondaryKick || random(100) < (pulse ? drumDensity : drumDensity / 3)) kicks |= bit;
     if (step == meter->firstSnare ||
-        (step == meter->secondSnare ? random(100) < 82 : !pulse && random(100) < 12)) snares |= bit;
-    if (random(100) < (pulse ? 78 : 48)) hats |= bit;
+        (step == meter->secondSnare ? random(100) < 82 : !pulse && random(100) < drumDensity / 4)) snares |= bit;
+    if (random(100) < (pulse ? drumDensity + 32 : drumDensity)) hats |= bit;
   }
 }
 
@@ -243,7 +249,7 @@ void arrangeSong() {
   for (int i = 0; i < sectionCount; ++i) {
     const int motif = order[i];
     int octave = leadOctave;
-    if (i > 0 && random(100) < 28) {
+    if (i > 0 && random(100) < 44) {
       octave += leadOctave == 1 ? 1 : leadOctave == 3 ? -1 : random(2) ? 1 : -1;
     }
     const int fill = random(100) < 55 ? motifs[motif].length - 1 - random(2) : -1;
@@ -251,17 +257,29 @@ void arrangeSong() {
   }
 }
 
+// Uniformly skip the previous choice without retrying.
+int chooseOther(int count, int previous) {
+  if (previous < 0) return random(count);
+  const int index = random(count - 1);
+  return index + (index >= previous);
+}
+
 void randomizeSong() {
+  const int theme = chooseOther(pocket_sound::waveCount, motifCount ? motifs[0].shape : -1);
+  const int answer = chooseOther(pocket_sound::waveCount, theme);
+  drumDensity = random(16, 67);
   motifCount = random(3, 6);
   uint8_t starts[] = {1, 2, 3, 4, 5, 6};
   int startsLeft = scale->size - 1;
   motifs[0].randomize(0);
+  motifs[0].shape = theme;
   for (int i = 1; i < motifCount; ++i) {
     const int pick = random(startsLeft);
     motifs[i].randomize(starts[pick]);
+    motifs[i].shape = i == 1 || random(100) < 40 ? answer : theme;
     starts[pick] = starts[--startsLeft];
   }
-  leadOctave = random(1, 4);
+  leadOctave = 1 + chooseOther(3, leadOctave - 1);
   sectionStep = sectionIndex = 0;
   arrangeSong();
 }
@@ -278,7 +296,7 @@ void MelodyVoice::playNote(int degree, int octave, uint32_t samples, uint16_t no
   duration = remaining = samples;
 }
 
-int MelodyVoice::sample(uint32_t attackLength) {
+int MelodyVoice::sample() {
   if (!remaining) return 0;
   int attack = int(min(attackLength, duration - remaining) * peak / attackLength);
   int decay = int(remaining * 256 / duration);
@@ -300,27 +318,29 @@ void playSongStep(bool allowLyrics) {
   kit.trigger(kick, snare, hat, pulse, !position);
   if (!position) {
     barFrame = 0;
-    padA.tune(hz(tonic + 12 + scale->notes[bar.third]) * 0.997116f);
-    padB.tune(hz(tonic + 12 + scale->notes[bar.fifth]) * 1.002892f);
+    padActive = !stripped && random(100) < padChance;
+    padA.tune(hz(tonic + padOctave + scale->notes[bar.third]) * 0.997116f);
+    padB.tune(hz(tonic + padOctave + scale->notes[bar.fifth]) * 1.002892f);
   }
   const int offset = position % 2 ? -swing : swing;
   beatRemaining = int(beat / 2) + offset;
   auto span = [offset](int spacing) {
-    return uint32_t(int(beat / 2) * spacing + (spacing % 2 ? offset : 0)) * 15 / 16;
+    return uint32_t(int(beat / 2) * spacing + (spacing % 2 ? offset : 0));
   };
 
   const PhraseNote &leadNote = motif.lead[sectionStep];
-  const int octave = tonic + 12 * section.octave < 55 ? section.octave + 1 : section.octave;
+  const int octave = section.octave;
+  lead.osc.shape = motif.shape;
   if (leadNote.spacing) {
     const int note = tonic + octave * 12 + scale->notes[leadNote.degree];
-    const int peak = (pulse ? 256 : 195) - max(0, note - 72) * 4;
-    lead.playNote(leadNote.degree, octave, min(uint32_t(rate * 6 / 5), span(leadNote.spacing)), peak);
+    const int peak = (pulse ? 256 : 195) - max(0, note - 68) * 4;
+    lead.playNote(leadNote.degree, octave, min(uint32_t(rate * 6 / 5), span(leadNote.spacing) * lead.gate / 16), peak);
   } else if (sectionStep == section.fillStep && (kick || snare)) {
-    lead.playNote(section.fillDegree, octave, beatRemaining * 3 / 4, 160);
+    lead.playNote(section.fillDegree, octave, beatRemaining * 3 / 4, 140);
   }
   const PhraseNote &bassNote = motif.bass[sectionStep];
   if (bassNote.spacing) {
-    bass.playNote(bassNote.degree, 0, min(uint32_t(rate * 3 / 2), span(bassNote.spacing)), position ? 195 : 256);
+    bass.playNote(bassNote.degree, 0, min(uint32_t(rate * 3 / 2), span(bassNote.spacing) * bass.gate / 16), position ? 195 : 256);
   }
 
   if (allowLyrics && !framesUntilLyric && !singer.active() && pulse) {
@@ -342,6 +362,47 @@ void playSongStep(bool allowLyrics) {
   }
 }
 
+void randomizeDrone() {
+  using pocket_sound::waveCount;
+  const int primary = chooseOther(waveCount, droneCount ? droneTones[0].shape : -1);
+  droneOctave = chooseOther(3, droneOctave);
+  const int root = 12 * droneOctave;
+  const int support = scale->support;
+  int colors[7], colorCount = 0;
+  for (int i = 1; i < scale->size; ++i) {
+    const int n = scale->notes[i];
+    if (n >= 2 && n <= 10 && n != 6 && n != support) colors[colorCount++] = n;
+  }
+  // Give high drones a lower anchor, and spread close seconds across registers.
+  const int companions[] = {support, root == 24 ? 0 : 12 + support, root == 12 ? 0 : 12};
+  const int companion = companions[random(3)];
+  int upper = colors[random(colorCount)] + (random(2) ? 12 : 24);
+  if (min(abs(upper - root), abs(upper - companion)) <= 2) upper += upper < 24 ? 12 : -12;
+  const int intervals[] = {root, companion, upper, root < 24 ? 24 : companion == 0 ? 12 : 0};
+  constexpr int levels[][maxDroneLayers] = {{33, 24}, {28, 20, 15}, {25, 18, 14, 11}};
+  constexpr int spreads[] = {0, 0, 2, 4, 7};
+  const int spread = spreads[random(5)];
+  const float tempoBias = 1.0f + (bpm - 48) / 46.0f;
+  const uint32_t phase = uint32_t(random(65536)) << 16;
+  droneCount = random(2, maxDroneLayers + 1);
+  for (int i = 0; i < droneCount; ++i) {
+    const int midi = tonic + intervals[i];
+    const int level = levels[droneCount - 2][i];
+    droneLevels[i] = midi >= 60 ? level * 5 / 8 : level;
+    const int direction = i % 2 ? -1 : 1;
+    const int cents = i ? direction * random(2, 11) : 0;
+    Osc &tone = droneTones[i], &shadow = droneShadows[i];
+    tone.shape = i ? random(waveCount) : primary;
+    shadow.shape = chooseOther(waveCount, tone.shape);
+    shadow.phase = tone.phase;
+    tone.tune(hz(midi) * exp2f(cents / 1200.0f));
+    shadow.tune(hz(midi) * exp2f((cents + direction * spread) / 1200.0f));
+    const int seconds = 24 - i * 4 + int(54 * powf(random(1000) / 1000.0f, tempoBias));
+    droneSwells[i].tune(1.0f / seconds);
+    droneSwells[i].phase = phase + (0xffffffffu / droneCount) * i;
+  }
+}
+
 void newScene() {
   tonic = 36 + random(12);
   constexpr int scaleCount = sizeof(scales) / sizeof(scales[0]);
@@ -354,32 +415,22 @@ void newScene() {
   stepsPerBar = meter->numerator * 8 / meter->denominator;
   beat = rate * 60 / bpm;
   space.reset(beat);
-  padA.shape = 1;
-  padB.shape = 2;
-  uint8_t colorTones[7];
-  int colorCount = 0;
-  for (int degree = 1; degree < scale->size; ++degree) {
-    int interval = scale->notes[degree];
-    if (interval != 6 && interval != scale->support) colorTones[colorCount++] = interval;
-  }
-  const int intervals[] = {random(3) == 0 ? 12 : 0, scale->support + (random(4) == 0 ? 12 : 0),
-                           12 + colorTones[random(colorCount)]};
-  const int minimumSwell[] = {24, 20, 18};
-  const int swellRange[] = {52, 48, 40};
-  const float fasterTempoBias = 1.0f + (bpm - 48) / 46.0f;
-  for (int i = 0; i < 3; ++i) {
-    constexpr float detune[] = {1.0f, 0.997692f, 1.002892f};
-    droneTones[i].tune(hz(tonic + intervals[i]) * detune[i]);
-    droneTones[i].shape = 1 + random(4);
-    float variation = random(1000) / 1000.0f;
-    int swellSeconds = minimumSwell[i] + int(swellRange[i] * powf(variation, fasterTempoBias));
-    droneSwells[i].tune(1.0f / swellSeconds);
-    droneSwells[i].phase = uint32_t(random(65536)) << 16;
-  }
+  randomizeDrone();
+  constexpr int padOctaves[] = {0, 12, 12, 24};
+  padOctave = padOctaves[random(4)];
+  padChance = random(25, 96);
+  padA.shape = random(pocket_sound::waveCount);
+  padB.shape = chooseOther(pocket_sound::waveCount, padA.shape);
   kit.reset(beat);
-  lead.reset(tonic, 1 + random(4));
-  bass.reset(29 + (tonic - 29) % 12, 1 + random(2));
   randomizeSong();
+  lead.reset(tonic, motifs[0].shape);
+  lead.attackLength = random(128, 1345);
+  lead.gate = random(7, 17);
+  constexpr uint8_t bassWaves[] = {pocket_sound::Sine, pocket_sound::Triangle, pocket_sound::Organ,
+                                   pocket_sound::Square, pocket_sound::Sawtooth};
+  bass.reset(29 + (tonic - 29) % 12 + (random(100) < 30 ? 12 : 0), bassWaves[random(5)]);
+  bass.attackLength = random(160, 961);
+  bass.gate = random(8, 17);
   swing = meter->denominator == 4 ? beat / 2 * random(5, 12) / 100 : 0;
   singer.stop();
   framesUntilLyric = random(6 * rate, 20 * rate + 1);
@@ -553,20 +604,21 @@ void loop() {
       }
       playSongStep(!changing && !paused);
     }
-    constexpr int droneLevels[] = {24, 18, 13};
     int drone = 0;
-    for (int layer = 0; layer < 3; ++layer) {
-      const int breath = 48 + (32768 + droneSwells[layer].sample()) * 208 / 65536;
-      drone += droneTones[layer].sample() * breath * droneLevels[layer] / (256 * 1024);
+    for (int layer = 0; layer < droneCount; ++layer) {
+      const int amount = (32768 + droneSwells[layer].sample()) >> 8;
+      const int value = droneTones[layer].sample() * amount
+                      + droneShadows[layer].sample() * ((256 - amount) / 3);
+      drone += value * droneLevels[layer] / (256 * 1024);
     }
     const int swell = min(barFrame, framesPerBar - barFrame) * 512 / framesPerBar;
     ++barFrame;
-    const int padLevel = swell * (512 - swell) / 256;
-    const int a = padA.sample() * padLevel / (256 * 46);
-    const int b = padB.sample() * padLevel / (256 * 46);
-    const int melody = lead.sample(384) / 20;
+    const int padLevel = padActive ? swell * (512 - swell) / 256 : 0;
+    const int a = padA.sample() * padLevel / (256 * 50);
+    const int b = padB.sample() * padLevel / (256 * 50);
+    const int melody = lead.sample() / 20;
     const int voice = singer.sample();
-    const int dry = drone + melody + bass.sample(512) / 15 + kit.sample() + voice;
+    const int dry = drone + melody + bass.sample() / 15 + kit.sample() + voice;
     int left = dry + a + b / 2;
     int right = dry + b + a / 2;
     space.process(melody, (a + b + voice) / 3, left, right);

@@ -1,14 +1,16 @@
 # Pocket Drone
 
-A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap **BOOTSEL** once while it plays for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter. The drone uses three quiet tones with independently timed swells, varied chord voicings, and waveforms softened with sine tones. Faster tempos favor shorter swells.
+A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap **BOOTSEL** once while it plays for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter.
+
+Each drone has two to four layers. As each layer swells, it moves between two of eight waveforms. Some songs gently detune the pair for a chorus effect. Higher drones have a lower note underneath them. Faster tempos favor shorter swells.
 
 Tap twice quickly to raise the volume or tap twice about a second apart to lower it. Each follow-up tap within 320 milliseconds raises the volume by 10 points and plays a high beep. Slower follow-ups within 1.5 seconds lower it by 10 points and play a low beep. A single tap starts the song change after 1.5 seconds. Playback starts at 80% volume.
 
 Hold **BOOTSEL** for about 0.7 seconds to pause. Press it again to resume the same song from where you left off.
 
-The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs, each two to four bars long, with its own drum pattern, a rest in the lead and a short cadence. The first bass note of each bar sets the harmony for two gently swelling voices. The bass answers with another note from the chord. The opening theme returns with lighter percussion, and the middle sections reshuffle after each full pass.
+The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs, each two to four bars long, with its own drum pattern, a rest in the lead and a short cadence. The first bass note of each bar sets the harmony. Two supporting voices swell in and out on selected bars. The bass answers with another note from the chord. The opening theme returns with lighter percussion, and the middle sections reshuffle after each full pass.
 
-Each song randomly picks one of four harmonic waveforms for the lead and each drone layer, plus one of two softer shapes for the bass. The lead echoes across the stereo field in time with the song. Quarter-note meters get a little swing. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Tap BOOTSEL to start a new song sooner.
+Each new song changes the starting octave and waveform of both the lead and the main drone. The lead switches between two sounds tied to recurring motifs. The bass has five possible waveforms and two registers. Each song varies note lengths, attack, drum density, and the timing and strength of stereo echoes. Quarter-note meters get a little swing. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Tap BOOTSEL to start a new song sooner.
 
 The Pico synthesizes occasional sung words and short phrases from the same vocabulary as the web player. It sings in the current scale and starts each phrase on a beat. The first phrase waits a randomly chosen 6–20 seconds before entering on a beat. If you edit the web lyric tables, run `node scripts/generate-pico-lyrics.cjs` to refresh the Pico's pronunciation tables before compiling.
 

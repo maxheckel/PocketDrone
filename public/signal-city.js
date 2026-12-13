@@ -609,7 +609,7 @@ function createSignalCity(waterLevel) {
     },
     setScene(scene, previous) {
       const pitchClass = scene.tonic % 12;
-      const shapeCode = ['sine', 'triangle', 'sawtooth', 'square'].indexOf(scene.leadShape);
+      const shapeCode = waveformNames.indexOf(scene.leadShape);
       const alternatives = cityPalettes.filter(candidate => candidate.family !== previous.palette.family);
       const colorRoll = Math.floor(Math.random() * alternatives.length);
       palette = alternatives[(pitchClass + shapeCode + colorRoll) % alternatives.length];
