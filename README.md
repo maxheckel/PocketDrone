@@ -8,7 +8,11 @@ Tap twice quickly to raise the volume or tap twice about a second apart to lower
 
 Hold **BOOTSEL** for about 0.7 seconds to pause. Press it again to resume the same song from where you left off.
 
-The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs, each two to four bars long, with its own drum pattern, a rest in the lead and a short cadence. The first bass note of each bar sets the harmony. Two supporting voices swell in and out on selected bars. The bass answers with another note from the chord. The opening theme returns with lighter percussion, and the middle sections reshuffle after each full pass.
+Each song generates a syncopated bass riff and a two-bar drum groove. The kick and bass share a pickup. Two short guitar parts fit between the beats, and a percussion hit every three or five eighth notes drifts across the bar and comes back into alignment. The guitar notes cycle through the chord in a different rhythm. All of these sounds come from the synth.
+
+The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs of two to four bars each. Listen for the opening of each riff to come back. Its answer moves one scale step farther on each return, then works its way home. The bass turns through the motif's chord in the last bar.
+
+The first bar leaves room for the rhythm section. Two horn voices answer the lead in its rests, then play a pair of accents before the band drops back to a lighter version of the theme. The layers build up again, and the middle sections reshuffle on the next pass.
 
 Each new song changes the starting octave and waveform of both the lead and the main drone. The lead switches between two sounds tied to recurring motifs. The bass has five possible waveforms and two registers. Each song varies note lengths, attack, drum density, and the timing and strength of stereo echoes. Quarter-note meters get a little swing. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Tap BOOTSEL to start a new song sooner.
 
@@ -45,7 +49,7 @@ Enable `dtparam=spi=on`, `dtoverlay=hifiberry-dac`, and `gpio=25=op,dh` in the P
 
 ## Hear a closer preview on your computer
 
-Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Add `--seed 7` to repeat a Python arrangement or `--seconds 60` to change its duration. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
+Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
 
 ## Bluetooth headphones
 

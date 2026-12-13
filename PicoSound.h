@@ -77,6 +77,11 @@ struct Drums {
     }
   }
 
+  void shake() {
+    hatLeft = hatLength;
+    hatPeak = 76;
+  }
+
   int sample() {
     int out = 0;
     if (kickLeft) {
