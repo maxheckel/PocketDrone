@@ -418,69 +418,145 @@ function randomGroove(meter, n, bpm) {
   };
 }
 
-function randomMotif(start, scale, meter, stepsPerBar, bpm, groove, shape) {
-  const bars = (bpm >= 152 ? 3 : 2) + Number(Math.random() < 0.42);
-  const length = bars * stepsPerBar;
-  const restStart = Math.floor(length / 2) - 1 + Math.floor(Math.random() * 2);
-  const restLength = length >= 21 ? 3 : 2;
-  const lastNote = length - 4;
-  const count = Math.min(3 + 2 * bars + Math.floor(Math.random() * 2), lastNote + 1 - restLength);
-  const slots = Array.from({ length: lastNote - 1 }, (_, index) => {
-    const step = index + 1;
-    const weight = Math.random() * (meter.pulses.includes(step % stepsPerBar) ? 1.45 : 1);
-    return { step, weight };
-  }).filter(({ step }) => step < restStart || step >= restStart + restLength);
-  slots.sort((a, b) => b.weight - a.weight);
-  const positions = [0, ...slots.slice(0, count - 2).map(slot => slot.step).sort((a, b) => a - b), lastNote];
-
-  // The second half recalls the opening before resolving to a chord tone.
-  const degrees = [start];
-  const answer = positions.findIndex(step => step >= restStart + restLength);
-  const direction = Math.random() < 0.5 ? -1 : 1;
-  for (let note = 1; note < count - 1; note++) {
-    if (note === answer || (note === answer + 1 && Math.random() < 0.7)) {
-      degrees.push(degrees[note - answer]);
-    } else {
-      const jump = 1 + Number(Math.random() < 0.3) + Number(Math.random() < 0.14);
-      const previous = degrees[note - 1];
-      let next = previous + jump * (Math.random() < 0.63 ? direction : -direction);
-      if (next < 0 || next >= scale.notes.length) next = 2 * previous - next;
-      degrees.push(Math.max(0, Math.min(scale.notes.length - 1, next)));
+// Choose between fresh little phrases, never a stored melody. Keep the
+// number of attempts bounded so the same search fits the Pico.
+function bestOf(choices, score) {
+  let best, high = -Infinity;
+  for (const phrase of choices) {
+    const value = score(phrase);
+    if (value > high) {
+      best = phrase;
+      high = value;
     }
   }
-  degrees.push(start === 0 || Math.random() < 0.6 ? 0 : scale.notes.indexOf(supportTone(scale)));
+  return best;
+}
 
-  const bassPositions = [], bassDegrees = [], chords = [];
+function hookRhythm(meter, n, groove, bpm) {
+  const count = n >= 8 && Math.random() < (bpm < 160 ? 0.75 : 0.35) ? 4 : 3;
+  return bestOf(Array.from({ length: 8 }, () => {
+    // Leave the last eighth free for the horns to answer.
+    const first = Math.random() < 0.35 ? 1 : 0;
+    const slots = Array.from({ length: n - first - 2 }, (_, i) => first + 1 + i);
+    const steps = [first];
+    while (steps.length < count) steps.push(slots.splice(Math.floor(Math.random() * slots.length), 1)[0]);
+    return steps.sort((a, b) => a - b);
+  }), steps => {
+    const gaps = steps.map((step, i) => (steps[i + 1] ?? n) - step);
+    const short = gaps.filter(gap => gap === 1).length;
+    const weak = steps.filter(step => !meter.pulses.includes(step));
+    const pickup = weak.some(i => groove.bass[i] !== undefined);
+    return Math.random() * 3 + (short > 0) + (new Set(gaps).size > 1)
+      + 2 * (weak.length > 0 && weak.length < count) + pickup
+      - 2 * (short > 2) - 0.35 * Math.max(...gaps);
+  });
+}
+
+function companion(scale, root) {
+  // Prefer a change of bass that lets part of the melody stand still.
+  const chord = [root, ...harmony(scale, root)];
+  const others = scale.notes.map((_, i) => i).filter(i => i !== root);
+  return bestOf(others, i => {
+    const common = [i, ...harmony(scale, i)].filter(d => chord.includes(d)).length;
+    const distance = Math.abs(scale.notes[i] - scale.notes[root]);
+    const consonant = distance >= 3 && distance <= 9 && distance !== 6;
+    return Math.random() * 4 + 1.6 * (common + consonant) + (i === 0);
+  });
+}
+
+function hookNotes(scale, meter, steps, chord, other) {
+  const anchors = chord.filter(d => other.includes(d));
+  const pool = scale.notes.map((_, i) => i);
+  return bestOf(Array.from({ length: 12 }, () => {
+    const first = choose(anchors.length ? anchors : chord);
+    const degrees = [first, choose(pool.filter(d => d !== first))];
+    while (degrees.length < steps.length) {
+      degrees.push(choose(pool.filter(d => d !== degrees.at(-1) || d !== degrees.at(-2))));
+    }
+    return degrees;
+  }), degrees => {
+    // Favor a compact, singable contour, with chord tones on strong beats.
+    const jumps = degrees.slice(1).map((d, i) => scale.notes[d] - scale.notes[degrees[i]]);
+    const stable = steps.filter((step, i) => meter.pulses.includes(step) && chord.includes(degrees[i])).length;
+    return Math.random() * 5 + stable + 1.5 * chord.includes(degrees.at(-1))
+      + 2 * (new Set(degrees).size >= 3) + 2 * jumps.some((d, i) => i && d * jumps[i - 1] < 0)
+      + jumps.reduce((sum, d) => sum + (d !== 0 && Math.abs(d) <= 3) - 2 * Math.max(0, Math.abs(d) - 5), 0);
+  });
+}
+
+// Approach a new root from a chord tone, or step through the scale
+// on the last offbeat. Keep the longer and brass-accented notes consonant.
+function walkInto(scale, chord, previous, target, passing) {
+  const choices = chord.slice();
+  if (passing && Math.abs(target - previous) > 1) choices.push(target + Math.sign(previous - target));
+  return bestOf(choices, d => {
+    const gap = Math.abs(scale.notes[d] - scale.notes[target]);
+    return -3 * Math.abs(gap - 2) - Math.abs(scale.notes[d] - scale.notes[previous])
+      - 5 * (d === previous) - 2 * !chord.includes(d);
+  });
+}
+
+function randomMotif(start, scale, meter, n, bpm, groove, shape, rhythm) {
+  const bars = (bpm >= 152 ? 3 : 2) + Number(Math.random() < 0.42);
+  const length = bars * n;
+  const other = companion(scale, start);
+  const change = bars > 2 && (bpm >= 168 || Math.random() < 0.45) ? 2 : 1;
+  const roots = Array.from({ length: bars }, (_, bar) => bar < change ? start : other);
+  if (bars > change + 1 && Math.random() < 0.6) roots[bars - 1] = start;
+  const chords = roots.map(root => harmony(scale, root));
+  const triads = roots.map((root, i) => [root, ...chords[i]]);
+  const call = hookNotes(scale, meter, rhythm, triads[0], triads[change]);
+  const lead = new Array(length);
+  const bassPositions = [], bassDegrees = [];
+
   for (let bar = 0; bar < bars; bar++) {
     const last = bar === bars - 1;
-    const root = last ? start : 0;
-    const chord = harmony(scale, root);
-    chords.push(chord);
-    const tones = [root, ...chord];
-    for (let position = 0; position < stepsPerBar; position++) {
-      const role = last && position === groove.tail ? groove.turnaround : groove.bass[position];
+    const chord = triads[bar];
+    let beats = rhythm.slice(), notes = call.slice();
+    if (last) {
+      // Bring back the opening interval and rhythm over a new chord.
+      const previous = scale.notes[notes.at(-2)];
+      const options = chord.filter(d => d !== notes.at(-2));
+      notes[notes.length - 1] = bestOf(options, d => Math.random() * 3
+        - Math.abs(Math.abs(scale.notes[d] - previous) - 2) - 3 * (d === call.at(-1)));
+      beats[beats.length - 1] = beats.at(-2) < n - 3 && Math.random() < 0.5 ? n - 3 : n - 2;
+    } else if (bar) {
+      beats = hookRhythm(meter, n, groove, bpm);
+      if (bar === change) beats.shift();
+      notes = hookNotes(scale, meter, beats, chord, triads.at(-1));
+    }
+    beats.forEach((step, i) => {
+      lead[bar * n + step] = { degree: notes[i], spacing: (beats[i + 1] ?? n - 1) - step };
+    });
+
+    for (let pos = 0; pos < n; pos++) {
+      const role = groove.bass[pos];
       if (role === undefined) continue;
-      bassPositions.push(bar * stepsPerBar + position);
-      bassDegrees.push(tones[role]);
+      let degree = chord[role];
+      if (pos === groove.tail && !last && roots[bar + 1] !== roots[bar]) {
+        degree = walkInto(scale, chord, bassDegrees.at(-1), roots[bar + 1], pos === n - 1);
+      }
+      bassPositions.push(bar * n + pos);
+      bassDegrees.push(degree);
     }
   }
-  const lead = phraseNotes(positions, degrees, length);
-  for (const step of positions) {
-    if (step < restStart) lead[step].spacing = Math.min(lead[step].spacing, restStart - step);
-  }
-  lead[lastNote].spacing = 2;
+  // Move one busy attack a sixteenth behind the bass or snare. Repeat
+  // that timing in the reply, unless the landing moved to another beat.
+  const lateStep = rhythm.slice(1).find(step => {
+    const conflict = groove.bass[step] !== undefined || groove.drums[0].snares[step];
+    const ending = lead[length - n + step];
+    const room = lead[step].spacing > 1 && (!ending || ending.spacing > 1);
+    return conflict && (bpm < 144 || room);
+  }) ?? -1;
   return {
-    length,
-    shape,
-    lead,
-    chords,
+    length, shape, lead, chords, lateStep,
     bass: phraseNotes(bassPositions, bassDegrees, length),
-    replyStep: restStart,
+    replyStep: change * n - 1,
     returns: 0
   };
 }
 
-function arrangeMotifs(motifs, octave, degreeCount, groove, random = Math.random) {
+function arrangeMotifs(motifs, octave, scale, groove, random = Math.random) {
   const [theme, ...remaining] = motifs;
   const middle = [];
   while (remaining.length) {
@@ -490,18 +566,36 @@ function arrangeMotifs(motifs, octave, degreeCount, groove, random = Math.random
   }
   const reprise = 2 + Math.floor(random() * (middle.length - 1));
   middle.splice(reprise - 1, 0, theme);
-  return [theme, ...middle, theme].map((motif, index) => {
+  const order = [theme, ...middle, theme];
+  let previousOctave = octave;
+  return order.map((motif, index) => {
     const shift = octave === 1 ? 1 : octave === 3 ? -1 : random() < 0.5 ? -1 : 1;
     // Move the answer away and back over four statements of this particular riff.
     const distance = [0, 1, 2, 1][motif.returns++ % 4];
-    const peak = index === reprise - 1 || index === middle.length + 1;
+    const peak = index === reprise - 1 || index === order.length - 1;
+    let register = motif !== theme && random() < 0.44 ? octave + shift : octave;
+    if (Math.abs(register - previousOctave) > 1) register = 2;
+    if (index === reprise && register === 3) register = 2;
+    previousOctave = register;
+    // The final bar depends on the *next* riff, which changes on each pass.
+    const next = order[(index + 1) % order.length];
+    const n = motif.length / motif.chords.length;
+    const lastBar = motif.bass.slice(-n);
+    const root = lastBar[0].degree;
+    const target = next.bass[0].degree;
+    const chord = [root, ...motif.chords.at(-1)];
+    const previous = lastBar.slice(0, groove.tail).filter(Boolean).at(-1).degree;
+    const bassTurn = target === root ? chord[groove.turnaround]
+      : walkInto(scale, chord, previous, target, groove.tail === n - 1 && !peak);
     return {
-      motif,
+      motif, bassTurn,
       answerShift: groove.direction === 1 ? distance : -distance,
       energy: index === reprise ? 0 : index === 0 ? 1 : peak ? 3 : 2,
-      octave: index > 0 && random() < 0.44 ? octave + shift : octave,
-      fillStep: random() < 0.55 ? motif.length - 1 - Math.floor(random() * 2) : -1,
-      fillDegree: Math.floor(random() * degreeCount)
+      octave: register,
+      // Pass the response to a horn before a break or on a repeated riff.
+      trade: motif !== theme && (index === reprise - 1 || motif === order[index - 1]),
+      fillStep: random() < 0.55 ? motif.length - 1 : -1,
+      fillDegree: next.lead.find(Boolean).degree
     };
   });
 }
@@ -595,26 +689,31 @@ function randomScene(previous, nextBeatAt, voiceMode = 'mixed') {
   const groove = randomGroove(meter, stepsPerBar, bpm);
   const starts = scale.notes.map((_, degree) => degree).slice(1);
   const count = 3 + Math.floor(Math.random() * 3);
+  const rhythm = hookRhythm(meter, stepsPerBar, groove, bpm);
   const motifs = Array.from({ length: count }, (_, index) => {
     const start = index === 0 ? 0 : starts.splice(Math.floor(Math.random() * starts.length), 1)[0];
     const shape = index === 1 || (index > 0 && Math.random() < 0.4) ? answer : leadShape;
-    return randomMotif(start, scale, meter, stepsPerBar, bpm, groove, shape);
+    // A second instrument learns the theme's rhythm with a new set of pitches.
+    const beats = index < 2 || Math.random() < 0.35 ? rhythm : hookRhythm(meter, stepsPerBar, groove, bpm);
+    return randomMotif(start, scale, meter, stepsPerBar, bpm, groove, shape, beats);
   });
   const octave = choose([1, 2, 3].filter(value => value !== previous?.song.octave));
   const padShape = choose(padShapes);
+  const low = 29 + (tonic - 29) % 12;
+  const bassRoot = Math.random() < 0.12 && low < tonic + 12 * (octave - 1) ? low + 12 : low;
   return {
     tonic, scale, bpm, leadShape, meter, stepsPerBar,
     drone,
     lead: { rootNote: tonic, shape: leadShape, ...attackTone(leadShape, answer),
       peak: 0.05, attack: 0.004 + Math.random() * 0.038,
       gate: (7 + Math.floor(Math.random() * 10)) / 16 },
-    bass: { rootNote: 29 + (tonic - 29) % 12 + (Math.random() < 0.12 ? 12 : 0),
+    bass: { rootNote: bassRoot,
       shape: bassShape, ...attackTone(bassShape),
       peak: 1 / 15, attack: 0.005 + Math.random() * 0.025, gate: (9 + Math.floor(Math.random() * 6)) / 16 },
     pad: { shapes: [padShape, choose(padShapes.filter(shape => shape !== padShape))], octave: choose([0, 12, 12, 24]),
       chance: 0.20 + Math.random() * 0.45 },
     echo: { time: choose([0.5, 0.75, 1]), level: 0.075 + Math.random() * 0.10 },
-    song: { groove, clock: 0, motifs, octave, sections: arrangeMotifs(motifs, octave, scale.notes.length, groove), section: 0, step: 0 },
+    song: { groove, clock: 0, motifs, octave, sections: arrangeMotifs(motifs, octave, scale, groove), section: 0, step: 0 },
     drumSet: randomDrumSet(),
     swing: meter.denominator === 4 ? 0.05 + Math.random() * 0.06 : 0,
     nextBeatAt,
@@ -628,7 +727,7 @@ function frequency(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
 function leadDegree(section, step, size) {
   const { motif, answerShift } = section;
   const degree = motif.lead[step].degree;
-  if (step <= motif.replyStep || step >= motif.length - 4) return degree;
+  if (step <= motif.replyStep || step >= motif.length - 3) return degree;
   // Reflect at the scale boundaries to stay in the lead's register.
   const shifted = Math.abs(degree + answerShift);
   return shifted < size ? shifted : 2 * (size - 1) - shifted;
@@ -638,13 +737,20 @@ function lyricPitches(scene, count, random = Math.random) {
   const { tonic, scale, song } = scene;
   const section = song.sections[song.section];
   const notes = section.motif.lead.flatMap((note, step) => note ? [leadDegree(section, step, scale.notes.length)] : []);
-  const start = Math.floor(random() * notes.length);
-  const root = 45 + (tonic + 12 - 45) % 12;
-  return Array.from({ length: count }, (_, index) => {
-    const degree = count > 1 && index === count - 1 ? 0 : notes[(start + index * 2) % notes.length];
-    const note = root + scale.notes[degree];
-    return frequency(note > 60 ? note - 12 : note);
-  });
+  // A line usually sings the head of the riff. Sometimes enter partway
+  // through, but keep neighboring notes together, including across C.
+  const roll = random();
+  const start = count === 1 ? Math.floor(roll * notes.length)
+    : Math.floor(Math.max(0, roll * 2 - 1) * Math.max(1, notes.length - count + 1));
+  const line = Array.from({ length: count }, (_, i) => scale.notes[notes[(start + i) % notes.length]]);
+  if (count > 1) {
+    const before = line[count - 2];
+    const end = scale.notes[notes.at(-1)];
+    line[count - 1] = before > 7 && Math.abs(end - before) < before ? end : 0;
+  }
+  const center = tonic + (Math.min(...line) + Math.max(...line)) / 2;
+  const base = tonic < 42 || center < 46 ? tonic + 12 : tonic;
+  return line.map(interval => frequency(base + interval));
 }
 
 function randomDrumSet() {
@@ -828,6 +934,13 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
   const custom = new Map();
   const space = createSpace(audio, mixOutput);
   const effects = createBarEffects(audio, mixOutput, space, random);
+  // Only the lead passes through this filter. Its upper harmonics fade
+  // faster than the fundamental, leaving a bright attack and a softer tail.
+  const leadColor = audio.createBiquadFilter();
+  leadColor.type = 'lowpass';
+  leadColor.Q.value = -5;
+  leadColor.connect(effects.input);
+  leadColor.connect(space.input);
   const ambience = audio.createGain();
   ambience.gain.value = 0.28;
   ambience.connect(space.input);
@@ -1099,8 +1212,11 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     env.gain.linearRampToValueAtTime(peak, when + Math.min(voice.attack, duration * 0.2));
     env.gain.linearRampToValueAtTime(peak * 0.375, when + duration / 2);
     env.gain.linearRampToValueAtTime(0, when + duration);
-    env.connect(voice.output ?? (send ? effects.input : mixOutput));
-    if (send) env.connect(space.input);
+    if (send) {
+      leadColor.frequency.setValueAtTime(6200, when);
+      leadColor.frequency.exponentialRampToValueAtTime(2100, when + duration / 2);
+      env.connect(leadColor);
+    } else env.connect(voice.output ?? mixOutput);
   }
 
   function playChord(scene, chord, when, duration) {
@@ -1131,19 +1247,37 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     }
     const swing = stepSwing(scene, position);
     const span = spacing => stepLength * (spacing + (spacing % 2 ? swing : 0));
-    const leadNote = section.motif.lead[song.step];
-    const bassNote = section.motif.bass[song.step];
+    const { motif } = section;
+    const leadNote = motif.lead[song.step];
+    const firstBar = song.step < scene.stepsPerBar;
+    const lastBar = song.step >= motif.length - scene.stepsPerBar;
+    const wait = leadNote && (firstBar || lastBar) && position === motif.lateStep ? span(1) / 2 : 0;
+    // On alternate breakdowns the bass quotes the hook instead of
+    // playing its usual line. Keep a downbeat if the hook starts offbeat.
+    const quote = !section.energy && Math.abs(section.answerShift) === 1 && firstBar;
+    const bassNote = quote ? leadNote ?? (position === 0 ? { degree: 0, spacing: 1 } : null)
+      : motif.bass[song.step];
     const root = lead.rootNote + 12 * section.octave;
-    if (leadNote && !intro) {
-      const note = root + scale.notes[leadDegree(section, song.step, scale.notes.length)];
-      const velocity = (pulse ? 1 : 0.76) - Math.max(0, note - 68) / 64;
-      pluck(note, when, Math.min(1.2, span(leadNote.spacing) * lead.gate), lead, velocity, true, section.motif.shape);
+    if (leadNote && !quote) {
+      const trade = section.trade && lastBar;
+      const hornRoot = scene.tonic + (section.octave === 2 && song.octave === 1 ? 12 : 24);
+      const note = (trade ? hornRoot : root) + scale.notes[leadDegree(section, song.step, scale.notes.length)];
+      const accent = position <= 1 ? 1 : pulse ? 0.88 : 0.77;
+      const velocity = accent - Math.max(0, note - 68) * 5 / 256;
+      const gate = Math.floor((lead.gate * 16 + (leadNote.spacing > 1 ? 17 : 12)) / 2) / 16;
+      const duration = Math.min(0.8, (span(leadNote.spacing) - wait) * gate);
+      if (trade) pluck(note, when + wait, duration, horns[0], velocity * 1.25, false);
+      else pluck(note, when + wait, duration, lead, velocity, true, motif.shape);
     } else if (section.energy < 3 && accented && song.step === section.fillStep) {
       pluck(root + scale.notes[section.fillDegree], when, stepLength * 0.75, lead, 0.55, true, section.motif.shape);
     }
     if (bassNote) {
-      const note = bass.rootNote + scale.notes[bassNote.degree];
-      pluck(note, when, Math.min(1.5, span(bassNote.spacing) * bass.gate), bass, position === 0 ? 1 : 0.76, false);
+      const turn = position === song.groove.tail && lastBar;
+      const degree = turn ? section.bassTurn ?? bassNote.degree : bassNote.degree;
+      const note = bass.rootNote + scale.notes[degree] + (quote && bass.rootNote < 36 ? 12 : 0);
+      const bassWait = quote ? wait : 0;
+      const duration = Math.min(quote ? 1 : 1.5, (span(bassNote.spacing) - bassWait) * (quote ? 0.875 : bass.gate));
+      pluck(note, when + bassWait, duration, bass, quote || position === 0 ? 1 : 0.76, false);
     }
   }
 
@@ -1226,7 +1360,7 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     const pitch = role => tonic + 12 + scale.notes[chord[role % 3]];
     // Leave the melody's attacks clear. The horns claim the answer and turnaround.
     const remaining = motif.length - step;
-    const reply = (energy >= 2 && step === motif.replyStep) || (energy === 3 && remaining <= 2);
+    const reply = (energy >= 2 && step === motif.replyStep) || (energy === 3 && remaining <= 2 && !motif.lead[step]);
     const chop = groove.chops[position];
     if (reply) {
       const role = groove.reply + turn + (remaining <= 2 ? 3 - remaining : 0);
@@ -1297,7 +1431,7 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
         song.step = 0;
         if (++song.section === song.sections.length) {
           song.section = 0;
-          song.sections = arrangeMotifs(song.motifs, song.octave, scale.notes.length, song.groove, random);
+          song.sections = arrangeMotifs(song.motifs, song.octave, scale, song.groove, random);
         }
       }
       scene.nextBeatAt += beatLength / 2 * (1 + stepSwing(scene, position));

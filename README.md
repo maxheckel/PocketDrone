@@ -10,15 +10,17 @@ Hold **BOOTSEL** for about 0.7 seconds to pause. Press it again to resume the sa
 
 Each song generates a syncopated bass riff and a two-bar drum groove. The kick and bass share a pickup. Two short guitar parts answer in gaps in the lead. The bell follows a cycle of three or five eighth notes and leaves room for the snare and horns. The snare plays one short burst, and the hi-hat rests on snare hits. Faster songs have fewer extra drum hits. All of these sounds come from the synth.
 
-The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs of two to four bars each. Listen for the opening of each riff to come back. Its answer moves one scale step farther on each return, then works its way home. The bass turns through the motif's chord in the last bar.
+The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs of two to four bars each. The synth tries several new rhythms and pitch contours, favoring singable intervals and syncopation against that song's kick and bass. A lead note can slip a sixteenth behind a busy beat. At fast tempos the synth only does this when the next note leaves room.
 
-The first bar leaves room for the rhythm section. Two horn voices answer the lead in its rests, then play a pair of accents before the band drops back to a lighter version of the theme. The layers build up again, and the middle sections reshuffle on the next pass.
+The opening riff starts in the first bar. A second instrument picks up its rhythm with a melody of its own. Each motif brings back the opening interval over a chord change, then lands on a chord tone. When a riff returns, its answer moves up or down the scale and gradually comes home. The bass can walk toward the first chord of the next riff, even as the middle sections reshuffle.
+
+Listen for the horns taking over the lead's last bar before a breakdown or on a repeated riff. On alternating breakdowns the lead rests for a bar while the bass plays the hook. The singer borrows a phrase from the current melody, keeping the whole line in one register.
 
 The lead and drone change register between songs. The bass has two registers. Each song varies note lengths, attack, drum density, and the timing and strength of stereo echoes. Quarter-note meters get a little swing. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Tap BOOTSEL to start a new song sooner.
 
 ## Instrument sounds and effects
 
-By default the lead, bass and drone each have an independent 50% chance of getting freshly generated waveforms. The synth picks a prominent harmonic, varies how quickly higher harmonics fall off, and changes the strength and sign of each one. The bass keeps a strong fundamental. Preset sounds come from six families with 18 shapes, including 12 suitable for bass. The lead and bass crossfade from an attack waveform into the body of each note. The same riff keeps its sound when it returns.
+By default the lead, bass and drone each have an independent 50% chance of getting freshly generated waveforms. The synth picks a prominent harmonic, varies how quickly higher harmonics fall off, and changes the strength and sign of each one. The bass keeps a strong fundamental. Preset sounds come from six families with 18 shapes, including 12 suitable for bass. The lead and bass crossfade from an attack waveform into the body of each note. The lead's high harmonics soften as the note rings out. The same riff keeps its sound when it returns.
 
 The lead, guitars, horns and drone occasionally share a phaser, wah, beat-timed delay or reverb. Each effect fades in and out over one or two bars. The next effect waits two to five bars, while the previous echoes decay. The bass and vocals stay out of this effects mix. All percussion goes straight to the dry mix, including the bell.
 
@@ -68,7 +70,9 @@ Enable `dtparam=spi=on`, `dtoverlay=hifiberry-dac`, and `gpio=25=op,dh` in the P
 
 ## Hear a closer preview on your computer
 
-Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. Listen for reverb at 7 seconds, delay at 18, phaser at 36 and wah at 52. Keep the seed and switch between `--voices presets` and `--voices generated` to hear the same performance with different instruments. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
+Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. Listen for the bass taking over the opening melody around 18 seconds, then the lead returning about two seconds later. Keep the seed and switch between `--voices presets` and `--voices generated` to hear the same performance with different instruments. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
+
+Run `node scripts/check-groove.cjs` to check 500 songs across the browser and Pi composer. Run `python3 -B scripts/check-preview.py` to check the instrumental arrangement at every tempo from 48 through 240 BPM. Both checks run without audio hardware.
 
 ## Bluetooth headphones
 

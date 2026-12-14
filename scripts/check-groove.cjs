@@ -11,6 +11,34 @@ vm.runInContext('let seed = 41; Math.random = () => ((seed = (1664525 * seed + 1
 const meters = new Set(), scales = new Set(), keys = new Set(), patterns = new Set();
 const families = vm.runInContext('family', synth);
 const spectra = new Set(), combinations = new Set();
+const hooks = new Set(), tempos = new Set(), registers = new Set(), counts = new Set();
+
+// Measure the written riff without depending on key, instrument or tempo.
+function attacks(bar) {
+  return bar.flatMap((note, step) => note ? [[step, note.degree]] : []);
+}
+
+function checkHook(motif, n, scale) {
+  const { lead, bass, length, chords } = motif;
+  assert.equal(length, n * chords.length);
+  assert(chords.length >= 2 && chords.length <= 4);
+  const roots = chords.map((_, i) => bass[i * n].degree);
+  assert.equal(new Set(roots).size, 2);
+  const call = attacks(lead.slice(0, n));
+  const reply = attacks(lead.slice(-n));
+  assert(call.length === 3 || call.length === 4);
+  assert(call[0][0] <= 1);
+  assert.notEqual(call[0][1], call[1][1]);
+  assert.deepEqual(reply.slice(0, 2), call.slice(0, 2));
+  assert([roots[0], ...chords[0]].includes(call[0][1]));
+  assert([roots.at(-1), ...chords.at(-1)].includes(reply.at(-1)[1]));
+  assert([n - 3, n - 2].includes(reply.at(-1)[0]));
+  lead.forEach(({ degree, spacing }, step) => {
+    assert(Number.isFinite(scale.notes[degree]));
+    assert(spacing > 0 && step % n + spacing < n);
+  });
+  return call;
+}
 let scene;
 for (let i = 0; i < 500; i++) {
   scene = synth.randomScene(scene, 0);
@@ -40,19 +68,63 @@ for (let i = 0; i < 500; i++) {
   assert(Object.keys(groove.bass).map(Number).some(step =>
     !meter.pulses.includes(step) && groove.drums.every(bar => bar.kicks[step] && !bar.snares[step])));
 
+  tempos.add(scene.bpm);
+  registers.add(octave);
+  counts.add(motifs.length);
+  assert(scene.bpm >= 48 && scene.bpm <= 240);
+  assert(scene.bass.rootNote <= scene.tonic + 12 * (octave - 1));
+  const calls = motifs.map(motif => checkHook(motif, n, scale));
+  for (const motif of motifs) {
+    const step = motif.lateStep;
+    if (step < 0) continue;
+    assert(step > 0 && step < n - 1 && motif.lead[step]);
+    assert(groove.bass[step] !== undefined || groove.drums[0].snares[step]);
+    if (scene.bpm >= 144) {
+      assert(motif.lead[step].spacing > 1);
+      const ending = motif.lead[motif.length - n + step];
+      assert(!ending || ending.spacing > 1);
+    }
+  }
+  hooks.add(JSON.stringify([calls[0], motifs[0].lateStep]));
+  assert.deepEqual(calls[0].map(([step]) => step), calls[1].map(([step]) => step));
+
+  // Check both a sung opening and a later fragment of the same riff.
+  for (const roll of [0, 0.93]) {
+    for (let count = 1; count <= 6; count++) {
+      const pitches = synth.lyricPitches(scene, count, () => roll);
+      const intervals = pitches.map(hz => Math.round(69 + 12 * Math.log2(hz / 440)) - scene.tonic);
+      assert.equal(intervals.length, count);
+      assert(intervals.every(note => scale.notes.includes(note % 12)));
+      assert.equal(new Set(intervals.map(note => Math.floor(note / 12))).size, 1);
+      if (!roll) assert.equal(intervals[0] % 12, scale.notes[calls[0][0][1]]);
+    }
+  }
+
   let sections = song.sections;
   for (let pass = 0; pass < 5; pass++) {
-    if (pass) sections = synth.arrangeMotifs(motifs, octave, scale.notes.length, groove);
+    if (pass) sections = synth.arrangeMotifs(motifs, octave, scale, groove);
     assert.equal(new Set(sections.map(s => s.motif)).size, motifs.length);
     assert.equal(sections[0].energy, 1);
     const breakdown = sections.findIndex(s => s.energy === 0);
     assert.equal(sections[breakdown].motif, motifs[0]);
     assert.equal(sections[breakdown - 1].energy, 3);
+    assert(sections[breakdown - 1].trade);
+    assert.equal(Math.abs(sections[breakdown].answerShift) === 1, pass % 2 === 0);
     assert.equal(sections.at(-1).energy, 3);
     assert.equal(sections.at(-1).motif, motifs[0]);
 
-    for (const section of sections) {
-      const { motif } = section;
+    for (const [index, section] of sections.entries()) {
+      const { motif, bassTurn } = section;
+      const next = sections[(index + 1) % sections.length].motif;
+      assert.equal(section.fillDegree, next.lead.find(Boolean).degree);
+      assert(Number.isFinite(scale.notes[bassTurn]));
+      const chord = [motif.bass.at(-n).degree, ...motif.chords.at(-1)];
+      if (!chord.includes(bassTurn)) {
+        assert.equal(groove.tail, n - 1);
+        assert(section.energy < 3);
+        assert.equal(Math.abs(bassTurn - next.bass[0].degree), 1);
+      }
+      if (index) assert(Math.abs(section.octave - sections[index - 1].octave) <= 1);
       const count = visits.get(motif);
       assert.equal(Math.abs(section.answerShift), [0, 1, 2, 1][count % 4]);
       visits.set(motif, count + 1);
@@ -62,7 +134,7 @@ for (let i = 0; i < 500; i++) {
         if (!motif.lead[step]) continue;
         const degree = synth.leadDegree(section, step, scale.notes.length);
         assert(Number.isFinite(scale.notes[degree]));
-        if (step < motif.replyStep || step === motif.length - 4 || count % 4 === 0) {
+        if (step < motif.replyStep || step >= motif.length - 3 || count % 4 === 0) {
           assert.equal(degree, motif.lead[step].degree);
         }
       }
@@ -71,6 +143,10 @@ for (let i = 0; i < 500; i++) {
 }
 assert.deepEqual([meters.size, scales.size, keys.size], [5, 17, 12]);
 assert(patterns.size > 450);
+assert(hooks.size > 400);
+assert(tempos.size > 150);
+assert.deepEqual([...registers].sort(), [1, 2, 3]);
+assert.deepEqual([...counts].sort(), [3, 4, 5]);
 assert.equal(combinations.size, 8);
 assert(Object.values(synth.generatedVoices('presets')).every(part => part === null));
 const custom = synth.generatedVoices('generated');
@@ -78,4 +154,4 @@ assert.equal(custom.lead.length, 3);
 assert.equal(custom.bass.length, 2);
 assert.equal(custom.drone.length, 2);
 assert(custom.bass.every(partials => partials[0] === 1));
-console.log(`500 songs × 5 passes, ${patterns.size} distinct grooves across all meters, scales and keys.`);
+console.log(`500 songs × 5 passes, ${patterns.size} distinct grooves and ${hooks.size} opening riffs across all meters, scales and keys.`);

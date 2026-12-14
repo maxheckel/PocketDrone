@@ -32,14 +32,26 @@ class Voice {
       }
     }
 
-    const uint8_t motifStart = pick(motifLength);
-    const int root = 45 + (tonic + 12 - 45) % 12;
-    for (uint8_t i = 0; i < wordCount; ++i) {
-      const bool resolves = wordCount > 1 && i == wordCount - 1;
-      const uint8_t degree = resolves ? 0 : motif[(motifStart + i * 2) % motifLength];
-      const int note = root + scale[degree];
-      const int pitch = note > 60 ? note - 12 : note;
-      wordSteps[i] = phaseStep(440.0f * exp2f((pitch - 69) / 12.0f));
+    // Sing a contiguous fragment of the riff. Choose one register for the
+    // whole line, so crossing a pitch threshold never flips a word an octave.
+    const int starts = motifLength > wordCount ? motifLength - wordCount + 1 : 1;
+    const int first = wordCount == 1 ? pick(motifLength) : pick(2) ? 0 : pick(starts);
+    int low = 12, high = 0;
+    uint8_t lineNotes[maxWords];
+    for (int i = 0; i < wordCount; ++i) {
+      int note = scale[motif[(first + i) % motifLength]];
+      if (i > 0 && i == wordCount - 1) {
+        const int previous = lineNotes[i - 1];
+        const int end = scale[motif[motifLength - 1]];
+        note = previous > 7 && abs(end - previous) < previous ? end : 0;
+      }
+      lineNotes[i] = note;
+      if (note < low) low = note;
+      if (note > high) high = note;
+    }
+    const int root = tonic < 42 || 2 * tonic + low + high < 92 ? tonic + 12 : tonic;
+    for (int i = 0; i < wordCount; ++i) {
+      wordSteps[i] = phaseStep(440.0f * exp2f((root + lineNotes[i] - 69) / 12.0f));
     }
 
     tickFrames = beatFrames * (halfTime ? 2 : 1) / (wordCount >= 4 ? 12 : 8);
@@ -75,7 +87,9 @@ class Voice {
     const float sine = sineTable[phase >> 22] * (1.0f / 32768.0f);
     const float saw = (phase >> 16) * (1.0f / 32768.0f) - 1.0f;
     const bool voiced = kind == Kind::Vowel || kind == Kind::Sonorant;
-    const float input = voiced ? saw * 0.82f + sine * 0.18f : (nextRandom() >> 16) * (1.0f / 32768.0f) - 1.0f;
+    // The rising saw and sine have opposite fundamentals. Trim the
+    // upper harmonics while keeping the sung note at nearly the same level.
+    const float input = voiced ? saw * 0.59f + sine * 0.03f : (nextRandom() >> 16) * (1.0f / 32768.0f) - 1.0f;
     if (glideBands && (age & 31) == 0) {
       const float progress = age * segmentSlope;
       const float amount = fminf(1.0f, fmaxf(0.0f, (progress - glideFrom) * glideRate));
@@ -88,7 +102,7 @@ class Voice {
 
     const float envelope = age < attackEnd ? (age - onset) * attackSlope :
         age >= releaseStart ? (soundEnd - age - 1) * releaseSlope : peak - (age - attackEnd) * decaySlope;
-    return int(9600.0f * envelope * voice);
+    return int(8200.0f * envelope * voice);
   }
 
  private:

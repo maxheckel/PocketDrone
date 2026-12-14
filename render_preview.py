@@ -119,14 +119,21 @@ class Pluck(Oscillator):
         self.edge, self.sweep, self.depth = edge, sweep, depth
         self.remaining = 0
         self.duration = 0
+        self.tone = 0
 
-    def trigger(self, note, duration, peak=256):
+    def trigger(self, note, duration, peak=256, wait=0):
         self.tune(midi_hz(note))
-        self.duration = self.remaining = duration
+        self.duration = duration
+        self.remaining = duration + wait
+        self.tone = 0
         self.peak = peak
 
-    def sample(self):
+    def sample(self, mellow=False):
         if not self.remaining:
+            return 0
+        # Count down the silent part of a delayed onset before the attack.
+        if self.remaining > self.duration:
+            self.remaining -= 1
             return 0
         age = self.duration - self.remaining
         attack = min(self.attack_length, age) * self.peak // self.attack_length
@@ -137,6 +144,10 @@ class Pluck(Oscillator):
         if age < self.sweep:
             mix = self.depth * (self.sweep - age) // self.sweep
             value += c_div((self.edge[self.phase >> 22] - value) * mix, 256)
+        if mellow:
+            # Close a one-pole low-pass over the first half of the pluck.
+            self.tone += c_div((value - self.tone) * (60 + max(0, decay - 128)), 256)
+            value = self.tone
         value = c_div(value * attack, 256)
         value = c_div(value * decay, 256)
         return c_div(value * (128 + decay // 2), 256)
@@ -354,7 +365,7 @@ class Groove:
         answer = None
         if energy >= 2 and step == motif.reply_step:
             answer = (self.reply + turn) % 3
-        if energy == 3 and step in (len(motif.lead) - 2, len(motif.lead) - 1):
+        if energy == 3 and not motif.lead[step] and step >= len(motif.lead) - 2:
             answer = (self.reply + turn + step - len(motif.lead) + 3) % 3
         if answer is not None:
             bell = False
@@ -368,6 +379,7 @@ class Motif(NamedTuple):
     bass: list
     reply_step: int
     shape: str
+    late_step: int
 
 
 class Section(NamedTuple):
@@ -377,6 +389,8 @@ class Section(NamedTuple):
     fill_step: int
     fill_degree: int
     energy: int
+    trade: bool
+    bass_turn: int
 
 
 def phrase_notes(positions, degrees, length):
@@ -386,52 +400,129 @@ def phrase_notes(positions, degrees, length):
     return notes
 
 
-def random_motif(rng, start, bpm, scale, meter, groove, shape):
-    steps_per_bar = meter.steps_per_bar
+def triad(scale, root):
+    return (root, *(scale.index(note) for note in harmony(scale, root)))
+
+
+def hook_rhythm(rng, meter, groove, bpm):
+    """Fit a little syncopation around the kick. Leave the last eighth for an answer."""
+    n = meter.steps_per_bar
+    count = 3 + (n >= 8 and rng.random() < (0.75 if bpm < 160 else 0.35))
+
+    def candidate():
+        first = int(rng.random() < 0.35)
+        return [first, *sorted(rng.sample(range(first + 1, n - 1), count - 1))]
+
+    def score(steps):
+        gaps = [b - a for a, b in zip(steps, steps[1:] + [n])]
+        weak = [s for s in steps if s not in meter.pulses]
+        return (rng.random() * 3 + (1 in gaps) + (len(set(gaps)) > 1)
+                + 2 * (0 < len(weak) < count) + any(i in groove.bass for i in weak)
+                - 2 * (gaps.count(1) > 2) - 0.35 * max(gaps))
+
+    return max((candidate() for _ in range(8)), key=score)
+
+
+def companion(rng, scale, root):
+    """Prefer a change of bass that lets part of the melody stand still."""
+    chord = triad(scale, root)
+
+    def score(other):
+        shared = len(set(chord).intersection(triad(scale, other)))
+        distance = abs(scale[other] - scale[root])
+        return rng.random() * 4 + 1.6 * (shared + (3 <= distance <= 9 and distance != 6)) + (other == 0)
+
+    return max((i for i in range(len(scale)) if i != root), key=score)
+
+
+def hook_notes(rng, scale, meter, steps, chord, other):
+    anchors = [d for d in chord if d in other] or chord
+
+    def candidate():
+        first = rng.choice(anchors)
+        second = (first + rng.randrange(1, len(scale))) % len(scale)
+        degrees = [first, second]
+        for _ in steps[2:]:
+            choices = [d for d in range(len(scale)) if d != degrees[-1] or d != degrees[-2]]
+            degrees.append(rng.choice(choices))
+        return degrees
+
+    def score(degrees):
+        jumps = [scale[b] - scale[a] for a, b in zip(degrees, degrees[1:])]
+        stable = sum(s in meter.pulses and d in chord for s, d in zip(steps, degrees))
+        # A small leap followed by a change of direction is easy to sing back.
+        return (rng.random() * 5 + stable + 1.5 * (degrees[-1] in chord)
+                + 2 * (len(set(degrees)) >= 3)
+                + 2 * any(a * b < 0 for a, b in zip(jumps, jumps[1:]))
+                + sum((0 < abs(x) <= 3) - 2 * max(0, abs(x) - 5) for x in jumps))
+
+    return max((candidate() for _ in range(12)), key=score)
+
+
+def walk_into(scale, chord, previous, target, passing):
+    """Walk toward the next bass note. A short upbeat can use a passing tone."""
+    choices = list(chord)
+    if passing and abs(target - previous) > 1:
+        choices.append(target + (1 if previous > target else -1))
+
+    def cost(d):
+        gap = abs(scale[d] - scale[target])
+        return (3 * abs(gap - 2) + abs(scale[d] - scale[previous])
+                + 5 * (d == previous) + 2 * (d not in chord))
+
+    return min(choices, key=cost)
+
+
+def random_motif(rng, start, bpm, scale, meter, groove, shape, rhythm):
     bars = (3 if bpm >= 152 else 2) + (rng.random() < 0.42)
-    length = bars * steps_per_bar
-    rest_start = length // 2 - 1 + rng.randrange(2)
-    rest_length = 3 if length >= 21 else 2
-    rest_end = rest_start + rest_length
-    last_note = length - 4
-    count = min(3 + 2 * bars + rng.randrange(2), last_note + 1 - rest_length)
-    slots = [step for step in range(1, last_note) if not rest_start <= step < rest_end]
-    slots.sort(key=lambda step: rng.random() * (1.45 if step % steps_per_bar in meter.pulses else 1), reverse=True)
-    positions = [0, *sorted(slots[:count - 2]), last_note]
-
-    degrees = [start]
-    answer = next(i for i, step in enumerate(positions) if step >= rest_end)
-    direction = rng.choice((-1, 1))
-    for i in range(1, count - 1):
-        if i == answer or (i == answer + 1 and rng.random() < 0.7):
-            degrees.append(degrees[i - answer])
-        else:
-            jump = 1 + (rng.random() < 0.3) + (rng.random() < 0.14)
-            pitch = degrees[-1] + jump * (direction if rng.random() < 0.63 else -direction)
-            if pitch < 0 or pitch >= len(scale):
-                pitch = 2 * degrees[-1] - pitch
-            degrees.append(max(0, min(len(scale) - 1, pitch)))
-    degrees.append(0 if start == 0 or rng.random() < 0.6 else scale.index(support_tone(scale)))
-    lead = phrase_notes(positions, degrees, length)
-    for step in positions:
-        degree, spacing = lead[step]
-        if step < rest_start:
-            lead[step] = degree, min(spacing, rest_start - step)
-    lead[last_note] = degrees[-1], 2
-
-    # Stay on the tonic for most of each phrase. Turn the riff through the
-    # motif's own chord at the end and land back on the tonic.
+    n = meter.steps_per_bar
+    length = bars * n
+    other = companion(rng, scale, start)
+    change = 1 + int(bars > 2 and (bpm >= 168 or rng.random() < 0.45))
+    roots = [start] * change + [other] * (bars - change)
+    if bars > change + 1 and rng.random() < 0.6:
+        roots[-1] = start
+    chords = [triad(scale, root) for root in roots]
+    call = hook_notes(rng, scale, meter, rhythm, chords[0], chords[change])
+    lead = [None] * length
     bass_positions, bass_degrees = [], []
-    for bar in range(bars):
-        root = start if bar == bars - 1 else 0
-        chord = (root, *(scale.index(note) for note in harmony(scale, root)))
+
+    for bar, chord in enumerate(chords):
+        last = bar == bars - 1
+        beats, notes = rhythm[:], call[:]
+        if last:
+            # Keep the opening interval and rhythm. Change the destination.
+            prev = scale[notes[-2]]
+            options = [d for d in chord if d != notes[-2]]
+            notes[-1] = min(options, key=lambda d: abs(abs(scale[d] - prev) - 2)
+                             + 3 * (d == call[-1]) + rng.random() * 3)
+            beats[-1] = rng.randint(max(n - 3, beats[-2] + 1), n - 2)
+        elif bar:
+            # Shorter replies make room for the interlocking guitar parts.
+            beats = hook_rhythm(rng, meter, groove, bpm)
+            if bar == change:
+                beats = beats[1:]
+            notes = hook_notes(rng, scale, meter, beats, chord, chords[-1])
+        for beat, end, degree in zip(beats, beats[1:] + [n - 1], notes):
+            lead[bar * n + beat] = degree, end - beat
         for pos, role in sorted(groove.bass.items()):
-            if bar == bars - 1 and pos == groove.tail:
-                role = groove.turnaround
-            bass_positions.append(bar * steps_per_bar + pos)
-            bass_degrees.append(chord[role])
+            degree = chord[role]
+            if pos == groove.tail and not last and roots[bar + 1] != roots[bar]:
+                degree = walk_into(scale, chord, bass_degrees[-1], roots[bar + 1], pos == n - 1)
+            bass_positions.append(bar * n + pos)
+            bass_degrees.append(degree)
     bass = phrase_notes(bass_positions, bass_degrees, length)
-    return Motif(lead, bass, rest_start, shape)
+    # Let one busy attack breathe. Tuck the melody into the sixteenth
+    # after the snare or bass, then repeat the same syncopation in the reply.
+    late = -1
+    for step in rhythm[1:]:
+        conflict = step in groove.bass or groove.drums[0][1][step]
+        ending = lead[length - n + step]
+        room = lead[step][1] > 1 and (not ending or ending[1] > 1)
+        if conflict and (bpm < 144 or room):
+            late = step
+            break
+    return Motif(lead, bass, change * n - 1, shape, late)
 
 
 class PreviousSong(NamedTuple):
@@ -476,10 +567,16 @@ class Song:
         theme = choose_tone(rng, WAVES, previous.lead, drone_shape)
         answer = choose_tone(rng, WAVES, theme, drone_shape)
         self.bass_shape = choose_tone(rng, BASS_WAVES, previous.bass, theme, answer, drone_shape)
-        self.motifs = [random_motif(rng, start, bpm, scale, meter, self.groove,
-                                    answer if i == 1 or (i and rng.random() < 0.4) else theme)
-                       for i, start in enumerate(starts)]
+        # A second instrument learns the theme's rhythm, then puts new notes on it.
+        rhythm = hook_rhythm(rng, meter, self.groove, bpm)
+        self.motifs = []
+        for i, start in enumerate(starts):
+            shape = answer if i == 1 or (i and rng.random() < 0.4) else theme
+            beats = rhythm if i < 2 or rng.random() < 0.35 else hook_rhythm(rng, meter, self.groove, bpm)
+            self.motifs.append(random_motif(rng, start, bpm, scale, meter, self.groove, shape, beats))
         self.octave = choose_other(rng, (1, 2, 3), previous.octave)
+        if self.octave == 1 and self.bass_root >= tonic + 12:
+            self.bass_root -= 12
         self.returns = [0] * len(self.motifs)
         self.sections = self.arrange()
         self.index = self.position = 0
@@ -503,11 +600,28 @@ class Song:
             shift = (0, 1, 2, 1)[self.returns[part] % 4] * self.groove.direction
             self.returns[part] += 1
             octave = self.octave
-            if index and self.rng.random() < 0.44:
+            if part and self.rng.random() < 0.44:
                 octave += 1 if octave == 1 else -1 if octave == 3 else self.rng.choice((-1, 1))
-            fill_step = len(motif.lead) - 1 - self.rng.randrange(2) if self.rng.random() < 0.55 else -1
             energy = 0 if index == reprise else 1 if index == 0 else 3 if index in (reprise - 1, len(order) - 1) else 2
-            sections.append(Section(motif, shift, octave, fill_step, self.rng.randrange(len(self.scale)), energy))
+            if (sections and abs(octave - sections[-1].octave) > 1) or (not energy and octave == 3):
+                octave = 2
+            # Let the horns take the last bar of a repeated riff. Use the
+            # next riff's first pitch as an occasional pickup into the change.
+            trade = bool(part and (index == reprise - 1 or part == order[index - 1]))
+            following = self.motifs[order[(index + 1) % len(order)]]
+            pickup = next(note[0] for note in following.lead if note)
+            fill_step = len(motif.lead) - 1 if self.rng.random() < 0.55 else -1
+            # The same riff can have a different destination on every pass.
+            last_bar = motif.bass[-self.steps_per_bar:]
+            root = last_bar[0][0]
+            target = following.bass[0][0]
+            chord = triad(self.scale, root)
+            turn = chord[self.groove.turnaround]
+            if target != root:
+                previous = next(note[0] for note in reversed(last_bar[:self.groove.tail]) if note)
+                passing = self.groove.tail == self.steps_per_bar - 1 and energy < 3
+                turn = walk_into(self.scale, chord, previous, target, passing)
+            sections.append(Section(motif, shift, octave, fill_step, pickup, energy, trade, turn))
         return sections
 
     def step(self):
@@ -535,24 +649,41 @@ class Song:
         bass_note = motif.bass[self.position]
         lead_event = bass_event = chord = None
         lead_root = self.tonic + 12 * section.octave
-        if lead_note and not intro:
+        outer_bar = not bar or self.position >= len(motif.bass) - self.steps_per_bar
+        wait = step_length // 2 if outer_bar and beat == motif.late_step and lead_note else 0
+        # On alternate breakdowns the bass plays the opening hook on its own.
+        quote = not energy and not bar and abs(section.answer_shift) == 1
+        if quote:
+            bass_note = lead_note or ((0, 1) if not beat else None)
+        if lead_note and not quote:
             degree, spacing = lead_note
-            if motif.reply_step < self.position < len(motif.lead) - 4:
+            if motif.reply_step < self.position < len(motif.lead) - 3:
                 degree = abs(degree + section.answer_shift)
                 if degree >= len(self.scale):
                     degree = 2 * (len(self.scale) - 1) - degree
             span = self.step_length * spacing + (step_length - self.step_length if spacing % 2 else 0)
-            duration = min(RATE * 6 // 5, span * self.lead_gate // 16)
+            span -= wait
+            gate = (self.lead_gate + (17 if spacing > 1 else 12)) // 2
+            duration = min(RATE * 4 // 5, span * gate // 16)
+            trade = section.trade and self.position >= len(motif.lead) - self.steps_per_bar
             note = lead_root + self.scale[degree]
-            peak = (256 if pulse else 195) - max(0, note - 68) * 4
-            lead_event = note, duration, peak
+            if trade:
+                lower = section.octave == 2 and self.octave == 1
+                note = self.tonic + (12 if lower else 24) + self.scale[degree]
+            accent = 256 if beat <= 1 else 226 if pulse else 198
+            peak = accent - max(0, note - 68) * 5
+            lead_event = note, duration, peak, trade, wait
         elif energy < 3 and self.position == section.fill_step and (kick or snare):
-            lead_event = lead_root + self.scale[section.fill_degree], step_length * 3 // 4, 140
+            lead_event = lead_root + self.scale[section.fill_degree], step_length * 3 // 4, 140, False, 0
         if bass_note:
             degree, spacing = bass_note
+            if beat == self.groove.tail and self.position >= len(motif.bass) - self.steps_per_bar:
+                degree = section.bass_turn
             span = self.step_length * spacing + (step_length - self.step_length if spacing % 2 else 0)
-            duration = min(RATE * 3 // 2, span * self.bass_gate // 16)
-            bass_event = self.bass_root + self.scale[degree], duration, 256 if beat == 0 else 195
+            duration = min(RATE, (span - wait) * 7 // 8) if quote else min(RATE * 3 // 2, span * self.bass_gate // 16)
+            transpose = 12 if quote and self.bass_root < 36 else 0
+            note = self.bass_root + self.scale[degree] + transpose
+            bass_event = note, duration, 256 if not beat or quote else 195, wait if quote else 0
             if beat == 0 and energy and not intro and self.rng.randrange(100) < self.pad_chance:
                 chord = harmony(self.scale, degree)
 
@@ -738,7 +869,11 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
                 pad_a.tune(midi_hz(tonic + pad_octave + chord[0]))
                 pad_b.tune(midi_hz(tonic + pad_octave + chord[1]))
             if lead_event:
-                lead.trigger(*lead_event)
+                note, duration, peak, trade, wait = lead_event
+                if trade:
+                    horns[0].trigger(note, duration, peak * 5 // 4, wait)
+                else:
+                    lead.trigger(note, duration, peak, wait)
             if bass_event:
                 bass.trigger(*bass_event)
 
@@ -766,7 +901,7 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
             pad_level = swell * (512 - swell) // 256
             a = c_div(pad_a.sample() * pad_level, 256 * 50)
             b = c_div(pad_b.sample() * pad_level, 256 * 50)
-        melody = c_div(lead.sample(), 20)
+        melody = c_div(lead.sample(mellow=True), 20)
         chop_l, chop_r = c_div(guitars[0].sample(), 25), c_div(guitars[1].sample(), 32)
         brass = c_div(horns[0].sample(), 32) + c_div(horns[1].sample(), 40)
         band = bed + melody + brass + c_div(3 * (chop_l + chop_r), 4)
