@@ -8,7 +8,7 @@ Tap twice quickly to raise the volume or tap twice about a second apart to lower
 
 Hold **BOOTSEL** for about 0.7 seconds to pause. Press it again to resume the same song from where you left off.
 
-Each song generates a syncopated bass riff and a two-bar drum groove. The kick and bass share a pickup. Two short guitar parts fit between the beats, and a percussion hit every three or five eighth notes drifts across the bar and comes back into alignment. The guitar notes cycle through the chord in a different rhythm. All of these sounds come from the synth.
+Each song generates a syncopated bass riff and a two-bar drum groove. The kick and bass share a pickup. Two short guitar parts answer in gaps in the lead. The bell follows a cycle of three or five eighth notes and leaves room for the snare and horns. The snare plays one short burst, and the hi-hat rests on snare hits. Faster songs have fewer extra drum hits. All of these sounds come from the synth.
 
 The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs of two to four bars each. Listen for the opening of each riff to come back. Its answer moves one scale step farther on each return, then works its way home. The bass turns through the motif's chord in the last bar.
 
@@ -20,7 +20,7 @@ The lead and drone change register between songs. The bass has two registers. Ea
 
 By default the lead, bass and drone each have an independent 50% chance of getting freshly generated waveforms. The synth picks a prominent harmonic, varies how quickly higher harmonics fall off, and changes the strength and sign of each one. The bass keeps a strong fundamental. Preset sounds come from six families with 18 shapes, including 12 suitable for bass. The lead and bass crossfade from an attack waveform into the body of each note. The same riff keeps its sound when it returns.
 
-The lead, guitars, horns and drone occasionally share a phaser, wah, beat-timed delay or reverb. Each effect fades in and out over one or two bars. The next effect waits two to five bars, while the previous echoes decay. The bass, drums and vocals stay out of this effects mix.
+The lead, guitars, horns and drone occasionally share a phaser, wah, beat-timed delay or reverb. Each effect fades in and out over one or two bars. The next effect waits two to five bars, while the previous echoes decay. The bass and vocals stay out of this effects mix. All percussion goes straight to the dry mix, including the bell.
 
 Use these options to choose the waveform source for the lead, bass and drone. The rest of the band keeps its usual sounds.
 
@@ -53,6 +53,8 @@ The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word 
 Open `public/index.html` in your browser. For Laravel Forge, use an HTML site with `/public` as the web directory.
 
 The browser adds a quiet synthesized voice that sings generated words and short lyrics in the song's scale. A new song brings a new landscape, with a roughly 42-second dissolve for automatic changes and a short dissolve when you click Randomize. The playback controls show the current tonic, scale, tempo, and meter.
+
+The web and Pi 5 players share 20 procedurally drawn landscapes. They include a lakeside station, tidal gates, salt flats, a willow marsh, a stone viaduct, a bamboo inlet, an empty beach, offshore turbines and misty limestone peaks. Any landscape can have passing walkers, breaking waves, windblown spray, fireflies and sailboats. These animations use the playback clock and pause with the music.
 
 ## Raspberry Pi 5 and Pirate Audio PIM483
 

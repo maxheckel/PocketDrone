@@ -210,7 +210,7 @@ function makeShoreline(palette, urban, seed) {
   return shore;
 }
 
-function composeTerrain(frame, strip, offset, time, middle, coast, margin) {
+function composeTerrain(frame, strip, offset, time, middle, coast, margin, nearLand) {
   const ctx = frame.getContext('2d');
   const pixelOffset = Math.floor(offset);
   const shift = pixelOffset - offset;
@@ -225,7 +225,9 @@ function composeTerrain(frame, strip, offset, time, middle, coast, margin) {
       const start = Math.max(0, -left);
       const end = Math.min(sprite.width, frame.width - left);
       for (let x = start; x < end; x++) {
-        if (land[x * 4 + 3]) coast.land[x + left] = 1;
+        if (!land[x * 4 + 3]) continue;
+        coast.land[x + left] = 1;
+        if (nearLand) nearLand[x + left] = 1;
       }
     }
     for (const window of windows) {
@@ -235,6 +237,7 @@ function composeTerrain(frame, strip, offset, time, middle, coast, margin) {
     }
     ctx.globalAlpha = 1;
   }
+  strip.animate?.(ctx, frame.width, pixelOffset, time);
   // Resample each assembled layer once so fractional scroll doesn't expose tile edges.
   return shift;
 }
@@ -303,7 +306,9 @@ function createSignalCity(waterLevel) {
     const water = cityLayer(width, height);
     const terrain = terrainProfiles[terrainIndex];
     const shore = terrain.openWater ? null : makeShoreline(palette, terrain.urban, seed ^ 0x1efaf489);
-    const coast = terrain.surf ? { land: new Uint8Array(width + 1), beacons: [] } : null;
+    const coast = terrain.openWater ? {
+      land: new Uint8Array(width + 1), nearLand: new Uint8Array(width + 1), beacons: []
+    } : null;
     paintCitySky(sky.getContext('2d'), width, height, horizon, palette, random, starField, stars);
     const far = createTerrainStrip(horizon, palette, seed ^ 0x558d73bb, terrain, false);
     const near = createTerrainStrip(horizon, palette, seed ^ 0x13c6b5b9, terrain, true);
@@ -326,7 +331,7 @@ function createSignalCity(waterLevel) {
     view = {
       width, height, horizon, sunX, radius, sunY, sky, starField, stars, moon, lunarDisc, far, near, farFrame,
       nearFrame, flight, flightContext, water, shore, coast, motes, reflections, reflection, reflectionContext,
-      flightReflection, starReflection, atmosphere
+      flightReflection, starReflection, atmosphere, shoreEvents: createShoreEvents(seed, palette)
     };
   }
 
@@ -479,11 +484,12 @@ function createSignalCity(waterLevel) {
     const nearCameraX = distance - pointer.x * 7;
     if (coast) {
       coast.land.fill(0);
+      coast.nearLand.fill(0);
       coast.beacons.length = 0;
     }
     const terrain = terrainProfiles[terrainIndex];
     const farShift = composeTerrain(farFrame, far, farCameraX, time, middle, coast);
-    const nearShift = composeTerrain(nearFrame, near, nearCameraX, time, middle, coast, terrain.beams ? horizon : 0);
+    const nearShift = composeTerrain(nearFrame, near, nearCameraX, time, middle, coast, terrain.beams ? horizon : 0, coast?.nearLand);
     ctx.drawImage(sky, 0, 0);
     if (starField) {
       ctx.globalAlpha = weather.starVisibility;
@@ -584,7 +590,8 @@ function createSignalCity(waterLevel) {
       ctx.drawImage(shore, -shoreX, horizon - 5);
       ctx.drawImage(shore, shore.width - shoreX, horizon - 5);
     }
-    if (coast) drawCoastalSurf(ctx, coast.land, width, horizon, time, nearCameraX, weather.chop, palette);
+    if (terrain.surf) drawCoastalSurf(ctx, coast.land, width, horizon, time, nearCameraX, weather.chop, palette);
+    view.shoreEvents(ctx, width, horizon, time, nearCameraX, coast?.nearLand, weather.chop);
     drawFishJump(ctx, width, height, horizon, time, scrollSpeed, fishJumps.current(time), palette);
     if (wordReflection) drawWordReflection(ctx, wordReflection, horizon, time, bass, weather.chop);
     atmosphere.drawAir(ctx, time, bass, scrollSpeed, weather.intensity);

@@ -112,9 +112,9 @@ struct Drums {
     snare.tune(random(130, 265));
     snareTone = random(2, 11);
     baseStep = kick.step;
-    kickLength = min(beat / 2, int(random(3500, 9001)));
-    snareLength = min(beat / 2, int(random(2100, 5401)));
-    hatLength = random(620, 2401);
+    kickLength = min(beat * 2 / 5, int(random(3500, 9001)) * 2 / 3);
+    snareLength = min(beat * 2 / 5, int(random(2100, 5401)) * 3 / 5);
+    hatLength = random(620, 2401) * 2 / 3;
     noiseState = random(1, 0x7fffffff);
     kickLeft = snareLeft = hatLeft = 0;
     low = mid = previous = 0;
@@ -137,18 +137,13 @@ struct Drums {
     }
   }
 
-  void shake() {
-    hatLeft = hatLength;
-    hatPeak = 76;
-  }
-
   int sample() {
     int out = 0;
     if (kickLeft) {
-      const int sweep = max(0, 1536 - (kickLength - kickLeft)) / 6;
+      const int sweep = max(0, 832 - (kickLength - kickLeft)) / 4;
       kick.step = baseStep + (baseStep / 32768) * sweep * sweep;
       const int level = kickLeft-- * 256 / kickLength;
-      out = (kick.sample() * level / 256) * level * kickPeak / (8 * 65536);
+      out = (kick.sample() * level / 256) * level * kickPeak / (9 * 65536);
     }
     if (snareLeft || hatLeft) {
       noiseState = 1664525u * noiseState + 1013904223u;
@@ -220,7 +215,7 @@ struct BarEffects {
     nextBar += bars + random(2, 6);
     frame = 0;
     length = frames * bars;
-    depth = random(700, 1001) * 0.001f;
+    depth = random(450, 701) * 0.001f;
     const int speeds[] = {1, 2, pulses};
     cycles = kind == Wah ? bars * speeds[random(3)] : 1;
     reverse = random(2);
@@ -277,14 +272,14 @@ struct Space {
   void process(int melody, int ambience, int &left, int &right, int delaySend) {
     const int early = echo[index < shortTap ? index + length - shortTap : index - shortTap];
     const int late = echo[index];
-    const int extra = delaySend ? delaySend * 11 / (mix * 2) : 0;
-    filtered += (melody + extra + late / 3 - filtered) / 3;
+    const int extra = delaySend ? delaySend * 27 / (mix * 4) : 0;
+    filtered += (melody + extra + late / 5 - filtered) / 3;
     echo[index] = constrain(filtered, -32768, 32767);
     if (++index == length) index = 0;
-    const int l = (early * 4 + late) * mix / 64;
-    const int r = (late * 4 + early) * mix / 64;
-    left += l + (a.tone + c.tone) / 5;
-    right += r + (b.tone + d.tone) / 5;
+    const int l = (early * 4 + late) * mix / 128;
+    const int r = (late * 4 + early) * mix / 128;
+    left += l + (a.tone + c.tone) / 9;
+    right += r + (b.tone + d.tone) / 9;
 
     const int input = melody + (l + r) / 2 + ambience;
     const int halfSum = (a.tone + b.tone + c.tone + d.tone) / 2;

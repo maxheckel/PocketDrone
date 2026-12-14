@@ -155,10 +155,10 @@ class Echo:
     def process(self, signal):
         left = self.buffer[self.index - self.short]
         right = self.buffer[self.index]
-        self.filtered += c_div(signal + c_div(right, 3) - self.filtered, 3)
+        self.filtered += c_div(signal + c_div(right, 5) - self.filtered, 3)
         self.buffer[self.index] = self.filtered
         self.index = (self.index + 1) % len(self.buffer)
-        return c_div((left * 4 + right) * self.mix, 64), c_div((right * 4 + left) * self.mix, 64)
+        return c_div((left * 4 + right) * self.mix, 128), c_div((right * 4 + left) * self.mix, 128)
 
 
 class BarEffects:
@@ -176,7 +176,7 @@ class BarEffects:
         bars = self.rng.randint(1, 2)
         self.next_bar = bar + bars + self.rng.randint(2, 5)
         self.frame, self.length = 0, self.bar_frames * bars
-        self.depth = self.rng.uniform(0.7, 1.0)
+        self.depth = self.rng.uniform(0.45, 0.70)
         self.cycles = bars * self.rng.choice((1, 2, self.pulses)) if self.kind == "wah" else 1
         self.reverse = self.rng.choice((False, True))
         self.low = self.band = 0.0
@@ -189,7 +189,7 @@ class BarEffects:
         self.frame += 1
         mix = self.depth * min(1, 8 * t, 8 * (1 - t))
         if self.kind == "delay":
-            return 0, round(signal * mix * 5.5 / echo_mix), 0
+            return 0, round(signal * mix * 6.75 / echo_mix), 0
         if self.kind == "reverb":
             return 0, 0, round(signal * mix * 1.7)
 
@@ -229,7 +229,7 @@ class Room:
             self.tones[i] += c_div(line[index] - self.tones[i], 2)
             line[index] = signal + c_div(25 * reflection, 32)
             self.positions[i] = (index + 1) % len(line)
-        return c_div(a + c, 5), c_div(b + d, 5)
+        return c_div(a + c, 9), c_div(b + d, 9)
 
 
 class Drums:
@@ -239,9 +239,9 @@ class Drums:
         self.kick.tune(rng.randrange(42, 76))
         self.snare.tune(rng.randrange(130, 265))
         self.base_step = self.kick.step
-        self.kick_length = min(beat // 2, rng.randrange(3500, 9001))
-        self.snare_length = min(beat // 2, rng.randrange(2100, 5401))
-        self.hat_length = rng.randrange(620, 2401)
+        self.kick_length = min(beat * 2 // 5, rng.randrange(3500, 9001) * 2 // 3)
+        self.snare_length = min(beat * 2 // 5, rng.randrange(2100, 5401) * 3 // 5)
+        self.hat_length = rng.randrange(620, 2401) * 2 // 3
         self.noise = rng.randrange(1, 1 << 32)
         self.snare_tone = rng.randint(2, 10)
         self.kick_left = self.snare_left = self.hat_left = 0
@@ -264,10 +264,10 @@ class Drums:
         out = 0
         if self.kick_left:
             age = self.kick_length - self.kick_left
-            sweep = max(0, 1536 - age) // 6
+            sweep = max(0, 832 - age) // 4
             self.kick.step = self.base_step + (self.base_step // 32768) * sweep * sweep
             level = self.kick_left * 256 // self.kick_length
-            out = c_div(c_div(self.kick.sample() * level, 256) * level * self.kick_peak, 8 * 65536)
+            out = c_div(c_div(self.kick.sample() * level, 256) * level * self.kick_peak, 9 * 65536)
             self.kick_left -= 1
         if self.snare_left or self.hat_left:
             self.noise = (1664525 * self.noise + 1013904223) & 0xFFFFFFFF
@@ -323,6 +323,8 @@ class Groove:
         if bpm < 175 and rng.random() < 0.7:
             self.bass.setdefault(rng.choice(meter.pulses[1:]), 2)
         self.turnaround = rng.choice([i for i in range(3) if i != self.bass[tail]])
+        if bpm >= 168:
+            density = density * 3 // 4
         self.drums = [random_drum_bar(rng, meter, density) for _ in range(2)]
         for kicks, snares, hats in self.drums:
             kicks[pickup] = hats[pickup] = True
@@ -340,12 +342,10 @@ class Groove:
         self.turn_bars = rng.choice((2, 3, 4))
         self.direction = rng.choice((-1, 1))
         self.reply = rng.randrange(3)
-        self.shaker = meter.pulses
-        self.extra_shake = bpm < 140
 
-    def events(self, clock, position, energy, motif, step):
+    def events(self, clock, position, energy, motif, step, snare):
         turn = clock // (self.bar_steps * self.turn_bars) * self.direction % 3
-        bell = (clock + self.bell_offset) % self.bell_cycle == 0
+        bell = energy > 0 and not snare and (clock + self.bell_offset) % self.bell_cycle == 0
         chop = self.chops.get(position)
         if chop:
             late, role = chop
@@ -356,8 +356,11 @@ class Groove:
             answer = (self.reply + turn) % 3
         if energy == 3 and step in (len(motif.lead) - 2, len(motif.lead) - 1):
             answer = (self.reply + turn + step - len(motif.lead) + 3) % 3
-        shaker = energy >= 2 and (position in self.shaker or energy == 3 and self.extra_shake)
-        return bell, chop, answer, shaker
+        if answer is not None:
+            bell = False
+        if answer is not None or motif.lead[step]:
+            chop = None
+        return bell, chop, answer, 2 if energy == 3 else 1
 
 
 class Motif(NamedTuple):
@@ -466,7 +469,7 @@ class Song:
         self.bass_root = 29 + (tonic - 29) % 12 + (12 if rng.random() < 0.12 else 0)
         self.lead_gate = rng.randint(7, 16)
         self.bass_gate = rng.randint(9, 14)
-        self.pad_chance = rng.randint(25, 95)
+        self.pad_chance = 20 + rng.randint(0, 70) * 45 // 70
         self.groove = Groove(rng, meter, bpm, rng.randint(24, 54))
         self.clock = 0
         starts = [0, *rng.sample(range(1, len(scale)), rng.randrange(2, 5))]
@@ -513,9 +516,7 @@ class Song:
         bar, beat = divmod(self.position, self.steps_per_bar)
         kicks, snares, hats = self.groove.drums[self.clock // self.steps_per_bar % 2]
         energy = section.energy
-        parts = self.groove.events(self.clock, beat, energy, motif, self.position)
         intro = self.clock < self.steps_per_bar
-        self.clock += 1
         kick, snare, hat = kicks[beat], snares[beat], hats[beat]
         if energy == 0:
             kick = beat == 0
@@ -523,6 +524,9 @@ class Song:
             hat = hat and bar > 0
         if self.position == len(motif.lead) - 1 and energy != 1:
             snare = True
+        parts = self.groove.events(self.clock, beat, energy, motif, self.position, snare)
+        self.clock += 1
+        hat = hat and not snare
         pulse = beat in self.meter.pulses
         step_length = self.step_length
         if self.meter.denominator == 4:
@@ -648,7 +652,6 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
     horns = [Pluck(tables["reed"], 480), Pluck(tables["sawtooth"], 600)]
     bell = Pluck(tables["reed"], 32)
     delayed = None
-    shake_at = -1
     echo = Echo(beat, rng)
     pad_active = False
     gain = 0
@@ -714,12 +717,10 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
                 for layer, pitch in zip(drone, drone_voicing(targets, triad)):
                     layer[0].tune(midi_hz(tonic + pitch))
             percussion, lead_event, bass_event, chord, parts, beat_remaining = song.step()
-            strike, chop, answer, shaker = parts
-            if shaker:
-                shake_at = frame + beat_remaining // 2
+            strike, chop, answer, horn_count = parts
             if strike:
                 # A short pitch transient sounds like a wood block. Accent the shifting offbeats.
-                bell.trigger(tonic + 24, 2240, 164 if position in meter.pulses else 232)
+                bell.trigger(tonic + 24, 1600, 86 if position in meter.pulses else 118)
                 bell_base = bell.step
             if chop:
                 late, role = chop
@@ -728,8 +729,8 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
                 else:
                     guitars[0].trigger(tonic + 12 + triad[role], min(3200, beat_remaining * 3 // 4))
             if answer is not None:
-                for i, horn in enumerate(horns):
-                    horn.trigger(tonic + 12 + triad[(answer + i) % 3], min(9200, beat_remaining * 7 // 8))
+                for i in range(horn_count):
+                    horns[i].trigger(tonic + 12 + triad[(answer + i) % 3], min(7680, beat_remaining * 4 // 5))
             drums.trigger(*percussion)
             if position == 0:
                 pad_active = chord is not None
@@ -741,11 +742,8 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
             if bass_event:
                 bass.trigger(*bass_event)
 
-        if frame == shake_at:
-            drums.hat_left = drums.hat_length
-            drums.hat_peak = 76
         if bell.remaining:
-            bell.step = bell_base + (bell_base // 1024) * max(0, bell.remaining - 1984)
+            bell.step = bell_base + (bell_base // 1024) * max(0, bell.remaining - 1344)
         if delayed and frame == delayed[0]:
             guitars[1].trigger(delayed[1], min(2360, step_length // 2))
             delayed = None
@@ -769,9 +767,8 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
             a = c_div(pad_a.sample() * pad_level, 256 * 50)
             b = c_div(pad_b.sample() * pad_level, 256 * 50)
         melody = c_div(lead.sample(), 20)
-        drums_out = drums.sample()
-        chop_l, chop_r = c_div(guitars[0].sample(), 15), c_div(guitars[1].sample(), 19)
-        brass = c_div(horns[0].sample(), 21) + c_div(horns[1].sample(), 26)
+        chop_l, chop_r = c_div(guitars[0].sample(), 25), c_div(guitars[1].sample(), 32)
+        brass = c_div(horns[0].sample(), 32) + c_div(horns[1].sample(), 40)
         band = bed + melody + brass + c_div(3 * (chop_l + chop_r), 4)
         color, delay_send, room_send = effects.process(band, echo.mix)
         left, right = echo.process(melody + delay_send)
@@ -780,7 +777,8 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
         right += b + c_div(a, 2) + room_right
         left += chop_l + c_div(chop_r, 2)
         right += chop_r + c_div(chop_l, 2)
-        dry = bed + melody + c_div(bass.sample(), 15) + drums_out + brass + c_div(bell.sample(), 29) + color
+        dry = bed + melody + c_div(bass.sample(), 15) + brass + color
+        dry += drums.sample() + c_div(bell.sample(), 29)
         chunk.extend(struct.pack("<hh", c_div((dry + left) * gain, 2048), c_div((dry + right) * gain, 2048)))
         beat_remaining -= 1
 

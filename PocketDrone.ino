@@ -202,7 +202,8 @@ void Groove::randomize() {
     if (bass[extra] < 0) bass[extra] = 2;
   }
   turnaround = (bass[tail] + random(1, 3)) % 3;
-  const int density = random(24, 55);
+  int density = random(24, 55);
+  if (bpm >= 168) density = density * 3 / 4;
   for (auto &part : drums) {
     part.randomize(density);
     part.kicks |= 1u << pickup;
@@ -425,7 +426,6 @@ struct Ensemble {
   MelodyVoice guitar[2], horns[2], bell;
   uint32_t bellBase, halfway;
   int lateDegree;
-  bool shake;
 
   void reset() {
     halfway = 0;
@@ -441,13 +441,14 @@ struct Ensemble {
     bell.attackLength = 32;
   }
 
-  void trigger(const Motif &motif, const Bar &bar, int energy, int pos, bool pulse) {
+  void trigger(const Motif &motif, const Bar &bar, int energy, int pos, bool pulse, bool snareHit) {
     const int turn = groove.clock / (stepsPerBar * groove.turnBars) * groove.direction % 3;
     const uint8_t chord[] = {motif.bass[sectionStep - pos].degree, bar.third, bar.fifth};
     halfway = (beatRemaining + 1) / 2;
     lateDegree = -1;
-    shake = energy >= 2 && (pulse || (energy == 3 && bpm < 140));
-    if (energy && groove.chops[pos] >= 0) {
+    const int remaining = motif.length - sectionStep;
+    const bool reply = (energy >= 2 && sectionStep == motif.replyStep) || (energy == 3 && remaining <= 2);
+    if (energy && !reply && !motif.lead[sectionStep].spacing && groove.chops[pos] >= 0) {
       const int degree = chord[(groove.chops[pos] + turn) % 3];
       if (groove.lateChops & (1u << pos)) {
         if (energy >= 2) lateDegree = degree;
@@ -455,26 +456,25 @@ struct Ensemble {
         guitar[0].playNote(degree, 0, min(uint32_t(3200), beatRemaining * 3 / 4));
       }
     }
-    const int remaining = motif.length - sectionStep;
-    if ((energy >= 2 && sectionStep == motif.replyStep) || (energy == 3 && remaining <= 2)) {
+    if (reply) {
       const int role = groove.reply + turn + (remaining <= 2 ? 3 - remaining : 0);
-      for (int i = 0; i < 2; ++i) {
-        horns[i].playNote(chord[(role + i) % 3], 0, min(uint32_t(9200), beatRemaining * 7 / 8));
+      const int hornCount = energy == 3 ? 2 : 1;
+      for (int i = 0; i < hornCount; ++i) {
+        horns[i].playNote(chord[(role + i) % 3], 0, min(uint32_t(7680), beatRemaining * 4 / 5));
       }
     }
-    if ((groove.clock + groove.bellOffset) % groove.bellCycle == 0) {
-      bell.playNote(0, 0, 2240, pulse ? 164 : 232);
+    if (energy && !snareHit && !reply && (groove.clock + groove.bellOffset) % groove.bellCycle == 0) {
+      bell.playNote(0, 0, 1600, pulse ? 86 : 118);
       bellBase = bell.osc.step;
     }
   }
 
-  // Use the swung eighth's midpoint for the second guitar and shaker.
+  // Use the swung eighth's midpoint for the second guitar.
   void subdivide() {
     if (beatRemaining == halfway) {
-      if (shake) kit.shake();
       if (lateDegree >= 0) guitar[1].playNote(lateDegree, 0, min(uint32_t(2360), halfway));
     }
-    if (bell.remaining) bell.osc.step = bellBase + (bellBase / 1024) * max(0, int(bell.remaining) - 1984);
+    if (bell.remaining) bell.osc.step = bellBase + (bellBase / 1024) * max(0, int(bell.remaining) - 1344);
   }
 };
 Ensemble band;
@@ -492,7 +492,7 @@ void playSongStep(bool allowLyrics) {
   const bool kick = stripped ? position == 0 : (pattern.kicks & bit) != 0;
   const bool fill = sectionStep == motif.length - 1 && section.energy != 1;
   const bool snare = fill || (!stripped && (pattern.snares & bit));
-  const bool hat = (pattern.hats & bit) && (!stripped || sectionStep >= stepsPerBar);
+  const bool hat = !snare && (pattern.hats & bit) && (!stripped || sectionStep >= stepsPerBar);
   kit.trigger(kick, snare, hat, pulse, !position);
   if (pulse) {
     int next = position + 1;
@@ -539,7 +539,7 @@ void playSongStep(bool allowLyrics) {
     framesUntilLyric = max(uint32_t(random(18, 31) * rate), duration + rate * 13 / 2);
   }
 
-  band.trigger(motif, bar, section.energy, position, pulse);
+  band.trigger(motif, bar, section.energy, position, pulse, snare);
   ++groove.clock;
   if (++sectionStep == motif.length) {
     sectionStep = 0;
@@ -648,7 +648,7 @@ void newScene() {
   randomizeDrone();
   constexpr int padOctaves[] = {0, 12, 12, 24};
   padOctave = padOctaves[random(4)];
-  padChance = random(25, 96);
+  padChance = random(20, 66);
   constexpr uint8_t pads[] = {pocket_sound::Sine, pocket_sound::Triangle, pocket_sound::Sawtooth,
     pocket_sound::Square, pocket_sound::Organ, pocket_sound::Glass, pocket_sound::Reed, pocket_sound::Pulse};
   const int pad = random(sizeof(pads));
@@ -852,17 +852,21 @@ void loop() {
     const int melody = lead.sample() / 20;
     const int voice = singer.sample();
     band.subdivide();
-    const int brass = band.horns[0].sample() / 21 + band.horns[1].sample() / 26;
-    const int chopL = band.guitar[0].sample() / 15;
-    const int chopR = band.guitar[1].sample() / 19;
+    const int brass = band.horns[0].sample() / 32 + band.horns[1].sample() / 40;
+    const int chopL = band.guitar[0].sample() / 25;
+    const int chopR = band.guitar[1].sample() / 32;
     int delaySend = 0, roomSend = 0;
     const int color = effects.process(drone + melody + brass + 3 * (chopL + chopR) / 4, delaySend, roomSend);
-    const int dry = drone + melody + bass.sample() / 15 + kit.sample() + voice + brass + band.bell.sample() / 29 + color;
+    const int dry = drone + melody + bass.sample() / 15 + voice + brass + color;
     const int panL = a + chopL;
     const int panR = b + chopR;
     int left = dry + panL + panR / 2;
     int right = dry + panR + panL / 2;
     space.process(melody, (a + b + voice) / 3 + roomSend, left, right, delaySend);
+    // Mix percussion after the echo and room returns so it always stays dry.
+    const int percussion = kit.sample() + band.bell.sample() / 29;
+    left += percussion;
+    right += percussion;
     const int combinedGain = gain * outputGain / volumeScale;
     const int cue = volumeBeep.sample();
     audio.write16(constrain(left * combinedGain / 2048 + cue, -32768, 32767),

@@ -190,47 +190,121 @@ function paintCypressBayou(ctx, width, horizon, palette, seed, foreground, origi
   });
 }
 
-function paintLighthouseCoast(ctx, width, horizon, palette, seed, foreground, origin, beacons) {
-  const rock = interpolateColor(foreground ? palette.building : palette.far, '#c0b6a1', foreground ? 0.53 : 0.31);
-  const cap = interpolateColor(palette.shadow, '#5e785e', 0.61);
-  const span = Math.max(65, Math.round(horizon * (foreground ? 1.18 : 1.2)));
-  const shadedRock = interpolateColor(rock, palette.shadow, 0.23);
-  const ledge = interpolateColor(rock, palette.haze, 0.28);
-  const lampColor = interpolateColor(palette.light, '#ffe5a2', 0.7);
-  const windows = [];
-  shoreFeatures(width, origin, seed, span, span, (x, _worldX, random) => {
-    const reach = Math.round(span * (0.28 + random() * 0.23));
-    const rise = Math.round(horizon * (0.15 + random() * 0.23) * (foreground ? 0.73 : 1));
-    const top = horizon - rise;
-    const phase = random() * Math.PI * 2;
-    const ridgeAt = column => {
-      const edge = Math.abs(column) / reach;
-      const contour = Math.sin(column * 0.056 + phase) * 0.072 + Math.sin(column * 0.23 - phase) * 0.036;
-      return top + Math.round(rise * (edge ** 8 + contour));
-    };
-    for (let column = -reach; column <= reach; column++) {
-      const ridge = ridgeAt(column);
-      if (ridge > horizon) continue;
-      const seam = Math.sin(column * 0.34 + phase) + Math.cos(column * 0.83);
-      ctx.fillStyle = seam > 0.16 ? rock : shadedRock;
-      ctx.fillRect(x + column, ridge, 1, horizon + 1 - ridge);
-      ctx.fillStyle = cap;
-      ctx.fillRect(x + column, ridge, 1, Math.min(3, horizon + 1 - ridge));
-      const shelf = Math.round(ridge + (horizon - ridge) * 0.43 + Math.cos(column * 0.18 + phase));
-      if (shelf > ridge + 3 && seam > -0.5) {
-        ctx.fillStyle = ledge;
-        ctx.fillRect(x + column, shelf, 1, 1);
+// Draw a headland in island coordinates, including fragments on each side of
+// the tideline. Adjacent terrain chunks must agree even on individual cracks.
+function paintHeadland(ctx, x, horizon, reach, rise, phase, random, colors, foreground) {
+  const { stone, grass, grassLight, soil } = colors;
+  const steepSide = random() < 0.5 ? -1 : 1;
+  const dip = 0.08 + random() * 0.19;
+  const scale = Math.max(0.65, horizon / 150);
+  const ridgeAt = column => {
+    const distance = Math.abs(column) / reach;
+    const steep = column * steepSide > 0;
+    const slope = Math.max(0, distance - (steep ? 0.76 : 0.38)) / (steep ? 0.24 : 0.62);
+    const lip = distance > (steep ? 0.88 : 0.64) ? 0.11 : 0;
+    const contour = 0.064 * Math.sin(column * 0.081 + phase) + 0.038 * Math.cos(column * 0.19 - phase);
+    return horizon - Math.round(rise * (1 + contour - lip - distance * dip - 0.85 * slope ** 3));
+  };
+
+  // Slabs have different widths, fracture angles and shaded sides.
+  const faces = [];
+  const lean = (random() - 0.5) * 0.83;
+  const tilt = (random() - 0.5) * 0.36;
+  const shelf = Math.max(4, Math.round(7 * scale));
+  const start = reach + rise;
+  while (faces.length <= 2 * start + 16) {
+    const breadth = Math.max(4, Math.round((5 + random() * 19) * scale));
+    const split = Math.floor(breadth * (0.22 + random() * 0.6));
+    const shade = Math.floor(random() * 3);
+    for (let i = 0; i < breadth; i++) {
+      faces.push(i === 0 ? 1 + shade : i <= split ? 4 + shade : 2 + shade);
+    }
+  }
+  for (let col = -reach; col <= reach; col++) {
+    const ridge = ridgeAt(col);
+    if (ridge >= horizon) continue;
+    const lip = Math.max(1, Math.round(scale * (2.5 + Math.sin(col * 0.24) + random())));
+    const turf = Math.abs(col) / reach < 0.83;
+    const strata = Math.round(col * tilt + 0.8 * Math.sin(phase + col / 7));
+    const fracture = Math.sin(col * 0.11 + phase) * 0.27;
+    const ledgeHeight = rise * (0.38 + 0.17 * Math.cos(col * 0.085 + phase));
+    const foot = horizon - Math.round(scale * (2 + random() * 2 + Math.sin(col / 4)));
+    let last, run = ridge;
+    for (let y = ridge; y <= horizon; y++) {
+      const depth = horizon - y;
+      const row = depth + strata + reach;
+      const ledge = row % shelf;
+      const fault = Math.round(depth * (lean + fracture) + Math.sin(row * 0.65 + col / 9) * 0.8);
+      const plane = start + col + fault;
+      const rubble = depth < ledgeHeight;
+      let tone = faces[plane + (rubble ? 7 : 0)];
+      if (rubble || col > reach * 0.62) tone--;
+      if (ledge === 1 && tone >= 3) tone++;
+      if (ledge === 0) tone -= 1;
+      if (Math.abs(depth - ledgeHeight) < 0.7) tone = Math.min(6, tone + 2);
+      if (y >= foot) tone = y === foot ? 3 : 0;
+      let color = stone[Math.max(0, tone)];
+      if (turf && y < ridge + lip) color = y === ridge ? grassLight : grass;
+      if (turf && y === ridge + lip) color = soil;
+      if (color !== last) {
+        if (last) {
+          ctx.fillStyle = last;
+          ctx.fillRect(x + col, run, 1, y - run);
+        }
+        last = color;
+        run = y;
       }
     }
+    ctx.fillStyle = last;
+    ctx.fillRect(x + col, run, 1, horizon + 1 - run);
+  }
+  if (foreground) {
+    // Low, broken rocks beyond the cliff catch the foam as the waves arrive.
+    for (let i = 0; i < 14; i++) {
+      const center = x + Math.round((random() - 0.5) * reach * 2.45);
+      const half = Math.max(2, Math.round(scale * (2 + random() * 6)));
+      const height = 1 + Math.floor(random() * half * 0.9);
+      for (let col = -half; col <= half; col++) {
+        const h = Math.round(height * Math.min(1, 1.45 - Math.abs(col / half + 0.16) * 1.4));
+        if (h <= 0) continue;
+        ctx.fillStyle = stone[col < 0 ? 2 : 0];
+        ctx.fillRect(center + col, horizon - h, 1, h + 1);
+        ctx.fillStyle = stone[col < 0 ? 5 : 2];
+        ctx.fillRect(center + col, horizon - h, 1, 1);
+      }
+    }
+  }
+  return ridgeAt;
+}
+
+function paintLighthouseCoast(ctx, width, horizon, palette, seed, foreground, origin, beacons) {
+  const day = palette.daylight;
+  const shadow = day ? '#27384e' : interpolateColor(palette.shadow, '#293047', 0.48);
+  const sunlit = day ? '#edcda3' : interpolateColor(palette.haze, '#d1b9a4', 0.36);
+  const mist = day ? '#9cc4d4' : interpolateColor(palette.far, palette.sky, 0.55);
+  const tint = color => foreground ? color : interpolateColor(color, mist, 0.62);
+  const stone = [0, 0.1, 0.2, 0.32, 0.44, 0.61, 0.78, 0.95].map(f => tint(interpolateColor(shadow, sunlit, f)));
+  const grass = tint(day ? '#538454' : interpolateColor(palette.building, '#528268', 0.43));
+  const grassLight = tint(day ? '#aec969' : interpolateColor(grass, palette.light, 0.28));
+  const colors = { stone, grass, grassLight, soil: tint(interpolateColor(shadow, '#683d33', 0.48)) };
+  const span = Math.max(65, Math.round(horizon * (foreground ? 1.18 : 1.35)));
+  const lampColor = interpolateColor(palette.light, '#ffe5a2', 0.7);
+  const windows = [];
+  shoreFeatures(width, origin, seed, span, span, (x, worldX, random) => {
+    const reach = Math.round(span * (0.25 + random() * 0.21));
+    const rise = Math.max(5, Math.round(horizon * (foreground ? 0.16 + random() * 0.17 : 0.13 + random() * 0.27)));
+    const phase = random() * Math.PI * 2;
+    const ridgeAt = paintHeadland(ctx, x, horizon, reach, rise, phase,
+      terrainRandom(seed ^ 0xbb67ae85, worldX), colors, foreground);
     if (!foreground || random() < 0.32) return;
     const striped = random() < 0.57;
     const height = Math.round(horizon * ((striped ? 0.25 : 0.14) + random() * 0.15));
     const tower = Math.max(3, Math.round(height * (striped ? 0.15 : 0.26)));
-    const foot = Math.max(ridgeAt(-tower), ridgeAt(0), ridgeAt(tower)) + 1;
+    const foot = Math.max(ridgeAt(-tower), ridgeAt(0), ridgeAt(tower));
     const beacon = foot - height;
     const paint = interpolateColor(palette.light, '#f2dfca', 0.48);
     const stripe = interpolateColor(palette.neon, '#aa4a45', 0.73);
-    ctx.fillStyle = shadedRock;
+    ctx.fillStyle = stone[1];
     ctx.fillRect(x - tower - 2, foot - 2, tower * 2 + 5, 3);
     for (let row = 0; row < height; row++) {
       const half = Math.round(tower * (0.55 + row / height * 0.45));
@@ -240,10 +314,16 @@ function paintLighthouseCoast(ctx, width, horizon, palette, seed, foreground, or
       ctx.fillStyle = palette.shadow + '59';
       ctx.fillRect(x + half - 1, beacon + row, 2, 1);
     }
-    ctx.fillStyle = cap;
+    ctx.fillStyle = shadow;
+    for (let row = 4; row < height - 2; row += 7) ctx.fillRect(x, beacon + row, 1, 2);
+    ctx.fillRect(x - 1, foot - 4, 3, 3);
+    ctx.fillRect(x - tower - 2, beacon + 1, tower * 2 + 5, 1);
     ctx.fillRect(x - tower - 1, beacon - 3, tower * 2 + 3, 4);
-    ctx.fillRect(x - tower, beacon - 5, tower * 2 + 1, 2);
-    if (striped) ctx.fillRect(x - 1, beacon - 6, 3, 1);
+    ctx.fillStyle = stripe;
+    ctx.fillRect(x - tower, beacon - 4, tower * 2 + 1, 1);
+    ctx.fillRect(x - Math.floor(tower / 2), beacon - 5, Math.floor(tower / 2) * 2 + 1, 1);
+    ctx.fillStyle = shadow;
+    ctx.fillRect(x, beacon - 7, 1, 2);
     const lamp = { x: x - tower + 1, y: beacon - 2, width: tower * 2 - 1, color: lampColor };
     ctx.fillStyle = lamp.color;
     ctx.fillRect(lamp.x, lamp.y, lamp.width, 2);

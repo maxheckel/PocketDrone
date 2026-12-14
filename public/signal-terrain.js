@@ -260,14 +260,23 @@ const terrainProfiles = [
   { name: 'cypress bayou', paint: paintCypressBayou },
   { name: 'lighthouse coast', paint: paintLighthouseCoast, openWater: true, surf: true, beams: true },
   { name: 'flooded observatory', paint: paintFloodedObservatory, openWater: true },
-  { name: 'basalt sea stacks', paint: paintBasaltStacks, openWater: true, surf: true }
+  { name: 'basalt sea stacks', paint: paintBasaltStacks, openWater: true, surf: true },
+  { name: 'lakeside station', paint: paintLastStation },
+  { name: 'tidal gates', paint: paintTidalGates, openWater: true },
+  { name: 'salt flats', paint: paintSaltWires },
+  { name: 'willow marsh', paint: paintWillowMarsh },
+  { name: 'stone viaduct', paint: paintViaduct },
+  { name: 'bamboo inlet', paint: paintBambooInlet },
+  { name: 'empty beach', paint: paintEmptyBeach },
+  { name: 'offshore turbines', paint: paintWindFarm, animate: paintWindFarm, openWater: true },
+  { name: 'misty karst', paint: paintMistPillars }
 ];
 
 function createTerrainStrip(horizon, palette, seed, terrain, foreground) {
   const chunkWidth = 192;
   const cache = new Map();
 
-  return (width, offset, margin = 0) => {
+  const strip = (width, offset, margin = 0) => {
     const first = Math.floor((offset - margin) / chunkWidth);
     const last = Math.floor((offset + width + margin - 1) / chunkWidth);
     for (const index of cache.keys()) {
@@ -282,11 +291,16 @@ function createTerrainStrip(horizon, palette, seed, terrain, foreground) {
         const ctx = sprite.getContext('2d');
         const beacons = terrain.beams && foreground ? [] : undefined;
         const windows = terrain.paint(ctx, chunkWidth, horizon, palette, seed, foreground, origin, beacons) ?? [];
-        const land = terrain.surf ? ctx.getImageData(0, horizon, chunkWidth, 1).data : undefined;
+        const land = terrain.openWater ? ctx.getImageData(0, horizon, chunkWidth, 1).data : undefined;
         cache.set(index, { sprite, windows, land, beacons });
       }
       visible.push({ ...cache.get(index), left: origin - offset });
     }
     return visible;
   };
+  if (terrain.animate) {
+    strip.animate = (ctx, width, offset, time) =>
+      terrain.animate(ctx, width, horizon, palette, seed, foreground, offset, time);
+  }
+  return strip;
 }
