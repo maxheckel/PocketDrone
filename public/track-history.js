@@ -1,11 +1,67 @@
-// Store scores before their first beat. The scheduler mutates the live arrangement.
+// Version 1 keeps two independent random streams. The first writes the score
+// and chooses its length. The second plays it, including lyrics and later passes.
+// The order of the synth and scenery option lists is part of this format.
+const songVoices = { m: 'mixed', p: 'presets', g: 'generated' };
+
+function encodeSong({ scoreSeed, performanceSeed, voiceMode, automatic, previous, landscape }) {
+  const hex = seed => (seed >>> 0).toString(16).padStart(8, '0');
+  const digits = values => values.map(value => value.toString(36)).join('');
+  const mode = Object.keys(songVoices).find(key => songVoices[key] === voiceMode) ?? 'm';
+  // The composer avoids repeating these choices. A fresh listener needs
+  // just these exclusions, never the entire preceding track or its history.
+  const avoid = previous ? digits([
+    scaleOptions.indexOf(previous.scale), timeSignatures.indexOf(previous.meter),
+    waveformNames.indexOf(previous.leadShape), waveformNames.indexOf(previous.bass.shape),
+    waveformNames.indexOf(previous.drone[0].shape), previous.drone[0].interval / 12, previous.song.octave
+  ]) : '-';
+  const view = digits([
+    cityPalettes.indexOf(landscape.palette), landscape.terrainIndex, landscape.weatherIndex,
+    landscape.sunSlot, landscape.sunHeightSlot, Number(landscape.scrollDirection > 0),
+    Number(landscape.night), landscape.waterSlot
+  ]);
+  return ['1', mode + Number(automatic), hex(scoreSeed), hex(performanceSeed), avoid, hex(landscape.seed), view].join('.');
+}
+
+function decodeSong(code) {
+  if (typeof code !== 'string' || code.length > 48) return;
+  const match = /^1\.([mpg])([01])\.([0-9a-f]{8})\.([0-9a-f]{8})\.(-|[0-9a-z]{7})\.([0-9a-f]{8})\.([0-9a-z]{8})$/.exec(code);
+  if (!match) return;
+  const [, mode, automatic, score, performance, avoid, seed, view] = match;
+  const digits = text => Array.from(text, char => parseInt(char, 36));
+  let previous;
+  if (avoid !== '-') {
+    const [scale, meter, lead, bass, drone, register, octave] = digits(avoid);
+    if (!scaleOptions[scale] || !timeSignatures[meter] || !waveformNames[lead] || !waveformNames[bass] ||
+        !waveformNames[drone] || register > 2 || octave < 1 || octave > 3) return;
+    previous = {
+      scale: scaleOptions[scale], meter: timeSignatures[meter], leadShape: waveformNames[lead],
+      bass: { shape: waveformNames[bass] }, drone: [{ shape: waveformNames[drone], interval: register * 12 }],
+      song: { octave }
+    };
+  }
+  const [color, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, direction, night, waterSlot] = digits(view);
+  const palette = cityPalettes[color];
+  if (!palette || !terrainProfiles[terrainIndex] || !landscapeWeather[weatherIndex] ||
+      sunSlot > 2 || sunHeightSlot > 2 || direction > 1 || night > 1 ||
+      (palette.daylight && (night || weatherIndex))) return;
+  return {
+    scoreSeed: parseInt(score, 16), performanceSeed: parseInt(performance, 16),
+    voiceMode: songVoices[mode], automatic: automatic === '1', previous,
+    landscape: {
+      palette, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, scrollDirection: direction ? 1 : -1,
+      night: Boolean(night), seed: parseInt(seed, 16) | 0, waterSlot
+    }
+  };
+}
+
 function createTrackHistory() {
-  const key = 'pocket-drone.tracks.v1';
+  const key = 'pocket-drone.tracks.v2';
   const limit = 21; // Current track plus twenty previous tracks.
+  const prefix = '#song=';
   let tracks = [];
   try {
     const saved = JSON.parse(sessionStorage.getItem(key));
-    if (Array.isArray(saved)) tracks = saved.slice(-limit);
+    if (Array.isArray(saved)) tracks = saved.slice(-limit).filter(decodeSong);
   } catch {
     // Private browsing or a local file may have no session storage.
   }
@@ -18,44 +74,53 @@ function createTrackHistory() {
     }
   }
 
+  function showCurrent() {
+    const hash = prefix + tracks.at(-1);
+    if (location.hash === hash) return;
+    try {
+      // Leave the path, query and browser Back button alone, including on file: URLs.
+      history.replaceState(history.state, '', hash);
+    } catch {
+      try {
+        location.replace(hash);
+      } catch {
+        // A sandbox that disallows all navigation can still play and revisit songs.
+      }
+    }
+  }
+
+  function fromURL() {
+    if (location.hash.startsWith(prefix)) return decodeSong(location.hash.slice(prefix.length));
+  }
+
   return {
-    remember({ scene, seed, bars, landscape }) {
-      // Multiple sections can share one motif and its counter. Store that link
-      // explicitly, and keep a fresh copy for every replay.
-      const { song, scale, meter } = scene;
-      const sections = song.sections.map(section => ({
-        ...section, motif: song.motifs.indexOf(section.motif)
-      }));
-      tracks.push(JSON.stringify({
-        seed, bars, landscape,
-        scene: {
-          ...scene, scale: scaleOptions.indexOf(scale), meter: timeSignatures.indexOf(meter),
-          song: { ...song, sections }
-        }
-      }));
-      if (tracks.length > limit) tracks.shift();
-      save();
+    fromURL,
+    generate(previous, voiceMode, automatic) {
+      const [scoreSeed, performanceSeed] = globalThis.crypto?.getRandomValues
+        ? crypto.getRandomValues(new Uint32Array(2))
+        : Array.from({ length: 2 }, () => Math.floor(Math.random() * 2 ** 32));
+      return { scoreSeed, performanceSeed, previous, voiceMode, automatic };
+    },
+    changedLink() {
+      if (location.hash === prefix + tracks.at(-1)) return;
+      const song = fromURL();
+      if (!song) showCurrent();
+      return song;
+    },
+    remember(song) {
+      const code = encodeSong(song);
+      if (code !== tracks.at(-1)) {
+        tracks.push(code);
+        if (tracks.length > limit) tracks.shift();
+        save();
+      }
+      showCurrent();
     },
     previous() {
-      while (tracks.length > 1) {
-        try {
-          const track = JSON.parse(tracks[tracks.length - 2]);
-          const { scene } = track;
-          scene.scale = scaleOptions[scene.scale];
-          scene.meter = timeSignatures[scene.meter];
-          if (!scene.scale || !scene.meter || !(scene.bpm >= 48 && scene.bpm <= 240)) throw new Error();
-          for (const section of scene.song.sections) {
-            section.motif = scene.song.motifs[section.motif];
-            if (!section.motif) throw new Error();
-          }
-          tracks.pop();
-          save();
-          return track;
-        } catch {
-          // Skip unreadable entries without dropping the currently playing song.
-          tracks.splice(-2, 1);
-        }
-      }
+      if (tracks.length <= 1) return;
+      tracks.pop();
+      save();
+      return decodeSong(tracks.at(-1));
     }
   };
 }

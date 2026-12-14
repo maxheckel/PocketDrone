@@ -40,15 +40,15 @@
 <script src="signal-city.js?v=8"></script>
 <script src="signal-weather.js?v=2"></script>
 <script src="signal-landscapes.js?v=3"></script>
-<script src="signal-shore.js?v=2"></script>
+<script src="signal-shore.js?v=3"></script>
 <script src="signal-horizons.js"></script>
 <script src="signal-terrain.js?v=6"></script>
 <script src="signal-moon.js"></script>
 <script src="signal-flock.js"></script>
-<script src="visualizer.js?v=5"></script>
-<script src="synth.js?v=15"></script>
-<script src="song-player.js?v=3"></script>
-<script src="track-history.js?v=1"></script>
+<script src="visualizer.js?v=6"></script>
+<script src="synth.js?v=16"></script>
+<script src="song-player.js?v=4"></script>
+<script src="track-history.js?v=2"></script>
 <script src="media-keys.js?v=1"></script>
 <script>
 const audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -191,6 +191,7 @@ randomizeButton.addEventListener('click', () => {
 
 document.addEventListener('click', startOnInteraction);
 document.addEventListener('keydown', startOnInteraction);
+window.addEventListener('hashchange', () => player.openLink());
 requestPlayback();
 </script>
 </body>

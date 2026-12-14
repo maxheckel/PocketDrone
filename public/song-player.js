@@ -1,4 +1,5 @@
 function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHistory) {
+  const autoFadeSeconds = 7;
   let scene;
   let playbackRequested = false;
   let noteTimer;
@@ -30,15 +31,14 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     if (fadingTrack) fadeTrack(fadingTrack, startsAt, fadeSeconds, 0);
 
     const beatAt = startsAt + leadIn;
-    scene = replay?.scene ?? randomScene(scene, beatAt, voiceMode);
-    if (replay) {
-      scene.nextWordAt += beatAt - scene.nextBeatAt;
-      scene.nextBeatAt = beatAt;
-    } else if (fadingTrack) {
-      scene.nextWordAt = Math.max(scene.nextWordAt, startsAt + fadeSeconds + 1.5);
+    const automatic = Boolean(fadingTrack && !manual);
+    const song = replay ?? trackHistory?.generate(scene, voiceMode, automatic);
+    const compose = song ? cityRandom(song.scoreSeed) : Math.random;
+    scene = randomScene(song ? song.previous : scene, beatAt, song?.voiceMode ?? voiceMode, compose);
+    // Replay the same first lyric timing even without the original crossfade.
+    if (song?.automatic ?? automatic) {
+      scene.nextWordAt = Math.max(scene.nextWordAt, beatAt + autoFadeSeconds + 1.5);
     }
-    // Keep each performance independent of the outgoing synth during a crossfade.
-    const seed = replay?.seed ?? (trackHistory && Math.floor(Math.random() * 0x100000000));
     const output = audio.createGain();
     output.gain.value = 0;
     output.connect(analyser);
@@ -46,7 +46,7 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     track.synth = createSynth(audio, output, {
       queueBeat(...event) { if (track === currentTrack) monitor.queueBeat(...event); },
       setWord(...event) { if (track === currentTrack) monitor.setWord(...event); }
-    }, trackHistory ? cityRandom(seed) : undefined);
+    }, song ? cityRandom(song.performanceSeed) : undefined);
     track.drone = track.synth.startDrone(scene, startsAt);
     currentTrack = track;
     fadeTrack(track, startsAt, fadeSeconds, 1);
@@ -55,10 +55,10 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     const secondsPerBar = scene.stepsPerBar * 30 / scene.bpm;
     const earliestBar = Math.max(firstPassSteps / scene.stepsPerBar, Math.ceil(300 / secondsPerBar));
     const latestBar = Math.floor(900 / secondsPerBar);
-    const bars = replay?.bars ?? (earliestBar + Math.floor(Math.random() * (latestBar - earliestBar + 1)));
+    const bars = earliestBar + Math.floor(compose() * (latestBar - earliestBar + 1));
     automaticChangeAt = scene.nextBeatAt + bars * secondsPerBar;
-    const landscape = monitor.setScene(scene, startsAt, manual, replay?.landscape);
-    if (!replay) trackHistory?.remember({ scene, seed, bars, landscape });
+    const landscape = monitor.setScene(scene, startsAt, manual, song?.landscape);
+    trackHistory?.remember({ ...song, landscape });
   }
 
   function scheduleNotes() {
@@ -66,12 +66,20 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     if (!playbackRequested || audio.state !== 'running') return;
     const now = audio.currentTime;
     const ahead = now + 0.12;
-    // Resume from the next unscheduled beat after a long timer interruption.
-    if (scene.nextBeatAt < now - 0.25) scene.nextBeatAt = now + 0.015;
+    // A throttled tab resumes at the next unscheduled beat. Move the other
+    // deadlines with it so the lyrics and song ending stay on the same bars.
+    if (scene.nextBeatAt < now - 0.25) {
+      const delay = now + 0.015 - scene.nextBeatAt;
+      scene.nextBeatAt += delay;
+      scene.nextWordAt += delay;
+      automaticChangeAt += delay;
+    }
     if (ahead >= automaticChangeAt - 0.001) {
       const toDownbeat = (scene.stepsPerBar - scene.song.step % scene.stepsPerBar) % scene.stepsPerBar;
       const downbeat = scene.nextBeatAt + toDownbeat * 30 / scene.bpm;
-      if (downbeat >= automaticChangeAt - 0.001 && downbeat <= ahead) startSong(Math.max(now, downbeat), 7, { leadIn: 0 });
+      if (downbeat >= automaticChangeAt - 0.001 && downbeat <= ahead) {
+        startSong(Math.max(now, downbeat), autoFadeSeconds, { leadIn: 0 });
+      }
     }
     if (fadingTrack) {
       if (now >= fadingTrack.fade.end) fadingTrack = undefined;
@@ -92,7 +100,7 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
         noteTimer = undefined;
         return;
       }
-      if (!scene) startSong(audio.currentTime, 1.4);
+      if (!scene) startSong(audio.currentTime, 1.4, { replay: trackHistory?.fromURL() });
       if (noteTimer === undefined) scheduleNotes();
     },
     randomize() {
@@ -100,6 +108,11 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     },
     previous() {
       const replay = trackHistory?.previous();
+      if (replay) startSong(audio.currentTime + 0.015, 1.2, { manual: true, replay });
+    },
+    openLink() {
+      // If autoplay is blocked, setPlaying will read the link on the first tap.
+      const replay = scene && trackHistory?.changedLink();
       if (replay) startSong(audio.currentTime + 0.015, 1.2, { manual: true, replay });
     }
   };

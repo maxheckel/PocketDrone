@@ -54,6 +54,8 @@ The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word 
 
 Open `public/index.html` in your browser. For Laravel Forge, use an HTML site with `/public` as the web directory.
 
+To share a song, copy the full web address while it plays. The `#song=` part recreates the track from the beginning, including the instruments, arrangement, lyrics, effects, length, and landscape. A listener may need to press **Play**. Each listener gets a new random song when it ends. **Randomize** and track changes update the address automatically. Bookmark a favorite to hear it again. If you opened a local HTML file, use the hosted site's address with the same `#song=` suffix to share it with someone else.
+
 Use your keyboard's **Play/Pause** key to pause or resume, **Next Track** to generate a new song, and **Previous Track** to restart the preceding song with its original landscape. You can go back up to 20 tracks, including automatic song changes. History stays in this tab and survives reloads when session storage is available. Skipping while paused keeps playback paused.
 
 The browser adds a quiet synthesized voice that sings generated words and short lyrics in the song's scale. A new song brings a new landscape, with a roughly 42-second dissolve for automatic changes and a short dissolve when you click Randomize. The playback controls show the current tonic, scale, tempo, and meter.
@@ -72,7 +74,7 @@ Enable `dtparam=spi=on`, `dtoverlay=hifiberry-dac`, and `gpio=25=op,dh` in the P
 
 Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. Listen for the bass taking over the opening melody around 18 seconds, then the lead returning about two seconds later. Keep the seed and switch between `--voices presets` and `--voices generated` to hear the same performance with different instruments. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
 
-Run `node scripts/check-groove.cjs` to check 500 songs across the browser and Pi composer. Run `python3 -B scripts/check-preview.py` to check the instrumental arrangement at every tempo from 48 through 240 BPM. Both checks run without audio hardware.
+Run `node scripts/check-groove.cjs` to check 500 songs across the browser and Pi composer. Run `node scripts/check-track-history.cjs` to verify shared links, automatic changes and replay in a fresh tab. Run `python3 -B scripts/check-preview.py` to check the instrumental arrangement at every tempo from 48 through 240 BPM. These checks run without audio hardware.
 
 ## Bluetooth headphones
 

@@ -1,86 +1,160 @@
 // Run with node scripts/check-track-history.cjs. Advance the song clock without an audio device.
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const storage = new Map();
-let tick;
-const app = vm.createContext({
-  sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-  setTimeout(callback) { tick = callback; return 1; },
-  clearTimeout() { tick = undefined; }
-});
-for (const name of ['signal-city', 'synth', 'track-history', 'song-player']) {
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../public', name + '.js'), 'utf8'), app);
-}
-vm.runInContext('Math.random = cityRandom(42)', app);
-
-const tracks = [];
-app.createSynth = (audio, output, monitor, random) => ({
-  startDrone(scene) { tracks.push({ scene, firstRoll: random() }); },
-  schedule() {},
-  fadeDrone() {}
-});
-const audio = {
-  currentTime: 0,
-  state: 'running',
-  createGain: () => ({
-    connect() {},
-    gain: { cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {} }
-  })
-};
-const monitor = {
-  setScene(scene, startsAt, manual, saved) {
-    const track = tracks.at(-1);
-    track.landscape = saved ?? { seed: tracks.length };
-    track.manual = manual;
-    return track.landscape;
+function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generated') {
+  let tick;
+  const tracks = [];
+  const location = { hash };
+  const app = vm.createContext({
+    location,
+    history: { replaceState(state, title, url) { location.hash = url; } },
+    sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    setTimeout(callback) { tick = callback; return 1; },
+    clearTimeout() { tick = undefined; }
+  });
+  for (const name of ['signal-city', 'signal-weather', 'signal-landscapes', 'signal-horizons',
+    'signal-terrain', 'signal-flock', 'synth', 'track-history', 'song-player']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../public', name + '.js'), 'utf8'), app);
   }
-};
+  vm.runInContext('Math.random = cityRandom(' + seed + ')', app);
 
-const history = app.createTrackHistory();
-let initial;
-const player = app.createSongPlayer(audio, {}, monitor, 'generated', {
-  remember(track) { initial ??= track; history.remember(track); },
-  previous: history.previous
-});
-player.setPlaying(true);
+  app.createSynth = (audio, output, monitor, random = Math.random) => ({
+    startDrone(scene) { tracks.push({ scene, firstRoll: random() }); },
+    schedule() {},
+    fadeDrone() {}
+  });
+  const audio = {
+    currentTime: 0,
+    state: 'running',
+    createGain: () => ({
+      connect() {},
+      gain: { cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {} }
+    })
+  };
+  const city = app.createSignalCity(0.64);
+  const monitor = {
+    setScene(scene, startsAt, manual, saved) {
+      const track = tracks.at(-1);
+      city.setScene(scene, city.settings, saved);
+      track.landscape = { ...city.settings, waterSlot: saved?.waterSlot ?? seed % 36 };
+      track.manual = manual;
+      return track.landscape;
+    }
+  };
+  const history = app.createTrackHistory();
+  const player = app.createSongPlayer(audio, {}, monitor, voiceMode, history);
+  player.setPlaying(true);
+
+  function finishSong() {
+    // Move to successive downbeats without running all the intervening notes.
+    const { scene } = tracks.at(-1);
+    const secondsPerBar = scene.stepsPerBar * 30 / scene.bpm;
+    for (let bar = 1; bar * secondsPerBar <= 900; bar++) {
+      scene.song.clock += scene.stepsPerBar;
+      scene.nextBeatAt += secondsPerBar;
+      audio.currentTime = scene.nextBeatAt - 0.1;
+      tick();
+      if (scene !== tracks.at(-1).scene) {
+        assert(bar * secondsPerBar >= 300);
+        return bar;
+      }
+    }
+    assert.fail('Song failed to advance automatically');
+  }
+
+  return { app, location, player, tracks, history, audio, finishSong, get tick() { return tick; } };
+}
+
+// Compare the full score, including custom waveforms, independently of the tab's audio clock.
+function snapshot({ scene, firstRoll, landscape }) {
+  const { nextBeatAt, nextWordAt, ...score } = scene;
+  return JSON.stringify({ score, delay: (nextWordAt - nextBeatAt).toFixed(6), firstRoll, landscape });
+}
+
+// A round trip alone would miss a composer change that silently rewrites old bookmarks.
+// Pin a v1 automatic change with a previous song and a delayed vocal entrance.
+const fixture = openTab('#song=1.m1.8910febb.77446852.7251d13.86ff9f81.07310012');
+const { scene, landscape, firstRoll } = fixture.tracks[0];
+const canonical = JSON.stringify({ scene, landscape, firstRoll },
+  (key, value) => typeof value === 'number' ? Number(value.toFixed(8)) : value);
+assert.equal(createHash('sha256').update(canonical).digest('hex'),
+  '76c81f871ced3ed9033ca57a307c10b4c8b2bfab6863b7b78ccf169826e31285');
+assert.equal(fixture.finishSong(), 840);
+
+const storage = new Map();
+const tab = openTab('', storage);
+const { app, location, player, tracks, history } = tab;
 player.previous();
 assert.equal(tracks.length, 1);
-const first = initial.scene;
-const score = JSON.stringify(first.song);
-const delay = first.nextWordAt - first.nextBeatAt;
-const end = first.nextBeatAt + initial.bars * (first.stepsPerBar * 30 / first.bpm);
-first.song.clock = initial.bars * first.stepsPerBar;
+const original = snapshot(tracks[0]);
+const first = tracks[0].scene;
+const firstHash = location.hash;
+assert.match(firstHash, /^#song=1\.g0\./);
+const fresh = openTab(firstHash, null, 985, 'presets'); // Storage disabled, conflicting default.
+assert.equal(snapshot(fresh.tracks[0]), original);
+assert.equal(fresh.location.hash, firstHash);
 first.song.motifs[0].returns += 20;
-first.nextBeatAt = end;
-first.nextWordAt = end + 10;
-audio.currentTime = end - 0.1;
-tick();
+const delay = first.nextWordAt - first.nextBeatAt;
+tab.audio.currentTime += 12;
+tab.tick();
+assert(Math.abs(first.nextWordAt - first.nextBeatAt - delay) < 1e-6);
+assert.equal(tab.finishSong(), fresh.finishSong());
 assert.equal(tracks.length, 2);
 assert.equal(tracks[1].manual, false);
+const secondHash = location.hash;
+assert.match(secondHash, /^#song=1\.g1\./);
+const second = snapshot(tracks[1]);
+assert.equal(snapshot(openTab(secondHash, null, 991, 'mixed').tracks[0]), second);
+assert.notEqual(secondHash, fresh.location.hash); // Each listener gets their own next song.
 
 player.setPlaying(false);
 player.randomize();
+const thirdHash = location.hash;
+assert.notEqual(thirdHash, secondHash);
+const reloaded = openTab(thirdHash, storage);
+assert.equal(snapshot(reloaded.tracks[0]), snapshot(tracks[2]));
+reloaded.player.previous();
+assert.equal(reloaded.location.hash, secondHash);
 player.previous();
+assert.equal(location.hash, secondHash);
+assert.equal(snapshot(tracks.at(-1)), second);
 player.previous();
-assert.equal(tick, undefined);
+assert.equal(location.hash, firstHash);
+assert.equal(tab.tick, undefined);
 assert.equal(tracks.length, 5);
 const replay = tracks.at(-1);
-assert.equal(replay.firstRoll, tracks[0].firstRoll);
-assert.equal(replay.landscape.seed, tracks[0].landscape.seed);
+assert.equal(snapshot(replay), original);
 assert.equal(replay.scene.scale, first.scale);
 assert.equal(replay.scene.meter, first.meter);
-assert.equal(JSON.stringify(replay.scene.song), score);
 assert.equal(replay.scene.song.sections[0].motif, replay.scene.song.motifs[0]);
-assert(replay.scene.nextBeatAt > audio.currentTime);
-assert(Math.abs(replay.scene.nextWordAt - replay.scene.nextBeatAt - delay) < 1e-6);
-player.setPlaying(true);
-assert.equal(tracks.length, 5);
+assert(replay.scene.nextBeatAt > tab.audio.currentTime);
 
-for (let i = 0; i < 25; i++) history.remember({ ...initial, scene: replay.scene, seed: i });
-const reloaded = app.createTrackHistory();
-for (let i = 23; i >= 4; i--) assert.equal(reloaded.previous().seed, i);
-assert.equal(reloaded.previous(), undefined);
-console.log('Automatic and manual changes, paused navigation, score replay, reload and 20-track limit passed.');
+location.hash = secondHash;
+player.openLink();
+player.openLink();
+assert.equal(snapshot(tracks.at(-1)), second);
+assert.equal(tab.tick, undefined);
+location.hash = '#song=bad';
+player.openLink();
+assert.equal(location.hash, secondHash);
+player.setPlaying(true);
+assert.equal(tracks.length, 6);
+
+const recipe = history.fromURL();
+for (let i = 0; i < 25; i++) history.remember({ ...recipe, performanceSeed: i });
+const restored = app.createTrackHistory();
+for (let i = 23; i >= 4; i--) assert.equal(restored.previous().performanceSeed, i);
+assert.equal(restored.previous(), undefined);
+
+const code = secondHash.slice('#song='.length);
+assert.equal(app.encodeSong(app.decodeSong(code)), code);
+for (const bad of [null, '', code.slice(1), '2' + code.slice(1), code + 'x', code.slice(0, -8) + 'zzzzzzzz',
+  code.replace(/\.[0-9a-z]{7}\./, '.zzzzzzz.'), '0'.repeat(5000)]) {
+  assert.equal(app.decodeSong(bad), undefined);
+}
+assert.match(openTab('#song=malformed').location.hash, /^#song=1\./);
+console.log('Share links, fresh tabs, timing, automatic changes, paused navigation, reload and 20-track limit passed.');

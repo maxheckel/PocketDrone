@@ -79,7 +79,10 @@ function createSignalMonitor(audio, analyser) {
   const samples = new Float32Array(analyser.fftSize / 2);
   const frequencies = new Uint8Array(analyser.frequencyBinCount);
   const segments = Array.from({ length: 36 }, () => meter.appendChild(document.createElement('i')));
-  const waterLevel = 0.62 + Math.random() * 0.043;
+  // One base-36 digit keeps the same horizon height across transitions and shares.
+  let waterSlot = Math.floor(Math.random() * 36);
+  const waterLevel = () => 0.62 + waterSlot * 0.043 / 36;
+  let wordRandom;
   const songTransitionSeconds = 42;
   const manualTransitionSeconds = 1.5;
   const blendLayer = cityLayer(1, 1);
@@ -89,7 +92,7 @@ function createSignalMonitor(audio, analyser) {
     '--acid': 'light', '--cyan': 'voice', '--ui-accent': 'neon', '--ink': 'ink', '--panel': 'shadow'
   };
   const paletteKeys = ['sky', ...Object.values(themeColors)];
-  let landscape = { city: createSignalCity(waterLevel), start: 0 };
+  let landscape = { city: createSignalCity(waterLevel()), start: 0 };
   let incoming;
   let hasSong = false;
   let renderedPalette = cityPalettes[0];
@@ -152,7 +155,7 @@ function createSignalMonitor(audio, analyser) {
     if (captionText.textContent !== text) captionText.textContent = text;
     captionText.style.transform = `translateY(${(1 - elevation) * 100}%)`;
     if (wordReflection === undefined) {
-      const horizon = Math.round(canvas.height * waterLevel);
+      const horizon = Math.round(canvas.height * waterLevel());
       wordReflection = captureWordReflection(caption, canvas, voiceColor, spokenWord.position, horizon);
     }
     if (wordReflection && wordReflection.color !== voiceColor) {
@@ -302,7 +305,7 @@ function createSignalMonitor(audio, analyser) {
         sinkStartsAt: endsAt + 3,
         riseTime: Math.min(1.4, duration * 0.72),
         sinkTime: 3,
-        position: { x: Math.random(), y: Math.random() }
+        position: { x: wordRandom(), y: wordRandom() }
       };
       spokenWord = timing;
       document.fonts.ready.then(() => {
@@ -317,11 +320,13 @@ function createSignalMonitor(audio, analyser) {
       let previous = incoming && incoming.blend >= 0.5
         ? incoming.city.settings
         : incoming?.snapshot?.settings ?? landscape.city.settings;
-      if (first) {
+      if (first && !savedLandscape) {
         previous = { ...previous, terrainIndex: -1, palette: {}, scrollDirection: Math.random() < 0.5 ? -1 : 1 };
       }
-      const city = createSignalCity(waterLevel);
+      waterSlot = savedLandscape?.waterSlot ?? waterSlot;
+      const city = createSignalCity(waterLevel());
       city.setScene(scene, previous, savedLandscape);
+      wordRandom = cityRandom(city.settings.seed ^ 0xc45e12b7);
       if (first || reducedMotion.matches) {
         landscape = { city, start };
         incoming = undefined;
@@ -333,7 +338,7 @@ function createSignalMonitor(audio, analyser) {
       lastThemeUpdate = -Infinity;
       pendingBeats.length = 0;
       draw();
-      return city.settings;
+      return { ...city.settings, waterSlot };
     },
     setPlaying(playing) {
       if (running === playing) return;

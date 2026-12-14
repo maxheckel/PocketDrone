@@ -102,14 +102,16 @@ function createShoreEvents(seed, palette, windDirection) {
     const heading = dx / Math.max(0.001, Math.hypot(dx, dy * 2));
     const x = Math.round(now.x * width);
     const base = y + Math.round(now.depth * water + 0.65 * Math.sin(age * 2.1));
-    const size = Math.max(12, Math.min(24, y * 0.15));
+    const size = Math.max(16, Math.min(32, y * 0.20));
     const h = Math.round(size * (0.9 + now.depth * 0.44));
     const half = Math.round(h * (0.21 + 0.32 * Math.abs(heading)));
+    const hullHeight = Math.max(4, Math.round(h * 0.16));
 
-    // Sample the same route behind the stern, even while turning.
+    // Start the wake at the waterline edge of the tapered hull.
+    const stern = (half - hullHeight + 1) * windDirection;
     for (let i = 1; i <= 10; i++) {
       const wake = course.position(age - i * 0.15);
-      const wx = Math.round(wake.x * width);
+      const wx = Math.round(wake.x * width) - stern;
       const wy = y + Math.round(wake.depth * water);
       ctx.globalAlpha = (11 - i) * 0.066;
       ctx.fillStyle = foam;
@@ -125,18 +127,18 @@ function createShoreEvents(seed, palette, windDirection) {
       ctx.fillStyle = color + '60';
       ctx.fillRect(left + Math.round(Math.sin(height + age * 3) * 2), base + 2 + height, b - a + 1, 1);
     };
-    for (let i = 4; i < h; i++) {
+    for (let i = hullHeight; i < h; i++) {
       const spread = (h - i) * 0.45;
       const main = Math.round(spread * (0.52 + 0.48 * Math.abs(heading)));
       const jib = Math.round(spread * Math.abs(heading) * 0.75);
       row(heading > 0 ? -main : 0, heading > 0 ? 0 : main, i, sail);
       if (jib >= 2) row(heading > 0 ? 2 : -jib, heading > 0 ? jib : -2, i, palette.neon);
     }
-    row(Math.min(0, 3 * windDirection), Math.max(0, 3 * windDirection), h, shirt);
-    row(-half, half, 3, hull);
-    row(-half + 1, half - 1, 2, hull);
-    row(-half + 2, half - 2, 1, hull);
-    row(-half + 3, half - 3, 0, hull);
+    const flag = Math.max(3, Math.round(h / 8)) * windDirection;
+    row(Math.min(0, flag), Math.max(0, flag), h, shirt);
+    for (let i = 0; i < hullHeight; i++) {
+      row(-half + i, half - i, hullHeight - 1 - i, hull);
+    }
   }
 
   function fireflies(ctx, width, y, time, offset) {
