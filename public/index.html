@@ -37,17 +37,19 @@
       </dl>
     </div>
   </main>
-<script src="signal-city.js?v=6"></script>
-<script src="signal-weather.js"></script>
+<script src="signal-city.js?v=8"></script>
+<script src="signal-weather.js?v=2"></script>
 <script src="signal-landscapes.js?v=3"></script>
-<script src="signal-shore.js"></script>
+<script src="signal-shore.js?v=2"></script>
 <script src="signal-horizons.js"></script>
-<script src="signal-terrain.js?v=5"></script>
+<script src="signal-terrain.js?v=6"></script>
 <script src="signal-moon.js"></script>
 <script src="signal-flock.js"></script>
-<script src="visualizer.js?v=4"></script>
-<script src="synth.js?v=13"></script>
-<script src="song-player.js?v=2"></script>
+<script src="visualizer.js?v=5"></script>
+<script src="synth.js?v=14"></script>
+<script src="song-player.js?v=3"></script>
+<script src="track-history.js?v=1"></script>
+<script src="media-keys.js?v=1"></script>
 <script>
 const audio = new (window.AudioContext || window.webkitAudioContext)();
 const analyser = audio.createAnalyser();
@@ -62,11 +64,11 @@ const randomizeButton = document.querySelector('#randomize');
 const status = document.querySelector('#status');
 const player = createSongPlayer(audio, analyser, {
   ...monitor,
-  setScene(scene, startsAt, manual) {
+  setScene(scene, startsAt, manual, savedLandscape) {
     updateSceneDisplay(scene);
-    monitor.setScene(scene, startsAt, manual);
+    return monitor.setScene(scene, startsAt, manual, savedLandscape);
   }
-}, new URLSearchParams(location.search).get('voices'));
+}, new URLSearchParams(location.search).get('voices'), createTrackHistory());
 let playbackRequested = false;
 let suspending;
 
@@ -75,6 +77,12 @@ function updateSceneDisplay(scene) {
   document.querySelector('#scene-meter').textContent = `${scene.meter.numerator}/${scene.meter.denominator}`;
   document.querySelector('#scene-key').textContent = names[scene.tonic % 12];
   document.querySelector('#scene-scale').textContent = scene.scale.name;
+  if (navigator.mediaSession && window.MediaMetadata) {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: `${names[scene.tonic % 12]} ${scene.scale.name} · ${scene.bpm} BPM · ${scene.meter.numerator}/${scene.meter.denominator}`,
+      artist: 'Pocket Drone'
+    });
+  }
 }
 
 function setAudioSession(type) {
@@ -138,18 +146,31 @@ function updatePlaybackControls() {
   playLabel.textContent = running ? 'Pause' : player.hasScene ? 'Resume' : 'Play';
   randomizeButton.disabled = !running;
   monitor.setPlaying(running);
+  setMediaState(running ? 'playing' : player.hasScene ? 'paused' : 'none');
 }
 
 function startOnInteraction(event) {
-  if (player.hasScene || event.target.closest?.('.controls')) return;
+  if (event.defaultPrevented || player.hasScene || event.target.closest?.('.controls')) return;
   if (event.type === 'keydown' && (event.repeat || event.key === 'Tab' || event.key === 'Escape' ||
     event.ctrlKey || event.metaKey || event.altKey)) return;
   requestPlayback(event);
 }
 
-playButton.addEventListener('click', event => {
+function togglePlayback(event) {
   if (audible()) pausePlayback();
   else requestPlayback(event);
+}
+
+playButton.addEventListener('click', togglePlayback);
+const setMediaState = setupMediaKeys({
+  toggle: togglePlayback,
+  play: requestPlayback,
+  pause() { if (audible()) pausePlayback(); },
+  nexttrack(event) {
+    if (player.hasScene) player.randomize();
+    else requestPlayback(event);
+  },
+  previoustrack() { player.previous(); }
 });
 
 audio.addEventListener('statechange', () => {

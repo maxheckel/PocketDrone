@@ -210,24 +210,23 @@ function makeShoreline(palette, urban, seed) {
   return shore;
 }
 
-function composeTerrain(frame, strip, offset, time, middle, coast, margin, nearLand) {
+function composeTerrain(frame, strip, offset, time, middle, coast, margin) {
   const ctx = frame.getContext('2d');
   const pixelOffset = Math.floor(offset);
   const shift = pixelOffset - offset;
   ctx.clearRect(0, 0, frame.width, frame.height);
-  for (const { sprite, left, windows, land, beacons } of strip(frame.width, pixelOffset, margin)) {
+  for (const { sprite, left, windows, land, beacons, path } of strip(frame.width, pixelOffset, margin)) {
     if (beacons) {
       for (const beacon of beacons) coast.beacons.push({ ...beacon, x: beacon.x + left + shift });
     }
     if (left + sprite.width <= 0 || left >= frame.width) continue;
     ctx.drawImage(sprite, left, 0);
+    if (path) coast.paths.push({ ...path, center: path.center + left + shift });
     if (land) {
       const start = Math.max(0, -left);
       const end = Math.min(sprite.width, frame.width - left);
       for (let x = start; x < end; x++) {
-        if (!land[x * 4 + 3]) continue;
-        coast.land[x + left] = 1;
-        if (nearLand) nearLand[x + left] = 1;
+        if (land[x * 4 + 3]) coast.land[x + left] = 1;
       }
     }
     for (const window of windows) {
@@ -242,10 +241,8 @@ function composeTerrain(frame, strip, offset, time, middle, coast, margin, nearL
   return shift;
 }
 
-const skyReflectionScale = 0.65;
-
 function drawReflectedStars(ctx, view, palette, time, bass, farShift, nearShift, weather) {
-  const { stars, starReflection, width, horizon, farFrame, nearFrame } = view;
+  const { stars, starReflection, width, horizon, farFrame, nearFrame, skyDetails, skyReflectionScale } = view;
   const surface = starReflection.getContext('2d');
   const waterHeight = starReflection.height;
   surface.clearRect(0, 0, width, waterHeight);
@@ -261,11 +258,12 @@ function drawReflectedStars(ctx, view, palette, time, bass, farShift, nearShift,
     surface.fillRect(x, row, star.size + (star.brightness > 0.4 ? 1 : 0), 1);
   }
 
-  // The same shoreline that blocks stars above the water blocks their reflections.
+  // Mask the reflected stars with the same clouds and terrain as the sky.
   surface.globalAlpha = 1;
   surface.save();
   surface.globalCompositeOperation = 'destination-out';
   surface.setTransform(1, 0, 0, -skyReflectionScale, 0, horizon * skyReflectionScale);
+  surface.drawImage(skyDetails, 0, 0);
   surface.drawImage(farFrame, farShift, 0);
   surface.drawImage(nearFrame, nearShift, 0);
   surface.restore();
@@ -307,18 +305,19 @@ function createSignalCity(waterLevel) {
     const terrain = terrainProfiles[terrainIndex];
     const shore = terrain.openWater ? null : makeShoreline(palette, terrain.urban, seed ^ 0x1efaf489);
     const coast = terrain.openWater ? {
-      land: new Uint8Array(width + 1), nearLand: new Uint8Array(width + 1), beacons: []
+      land: new Uint8Array(width + 1), paths: [], beacons: []
     } : null;
     paintCitySky(sky.getContext('2d'), width, height, horizon, palette, random, starField, stars);
     const far = createTerrainStrip(horizon, palette, seed ^ 0x558d73bb, terrain, false);
     const near = createTerrainStrip(horizon, palette, seed ^ 0x13c6b5b9, terrain, true);
     const farFrame = cityLayer(width + 1, horizon + 4);
     const nearFrame = cityLayer(width + 1, horizon + 4);
-    const flight = cityLayer(width, horizon);
-    const flightContext = flight.getContext('2d');
+    const skyDetails = cityLayer(width, horizon);
+    const detailContext = skyDetails.getContext('2d');
     paintCityWater(water.getContext('2d'), width, height, horizon, palette);
     const reflection = cityLayer(width, Math.max(1, height - horizon));
-    const flightReflection = cityLayer(width, reflection.height);
+    const detailReflection = cityLayer(width, reflection.height);
+    const skyReflectionScale = reflection.height / horizon;
     const starReflection = stars ? cityLayer(width, reflection.height) : null;
     const reflectionContext = reflection.getContext('2d');
     const motes = Array.from({ length: palette.daylight ? 0 : Math.floor(width / 6) }, () => ({
@@ -327,11 +326,12 @@ function createSignalCity(waterLevel) {
     const reflections = Array.from({ length: Math.floor(width / 2.6) }, () => ({
       x: random() * 2 - 1, depth: random(), size: 0.3 + random() * 0.7, phase: random() * 6.28
     }));
-    const atmosphere = createWeatherView(width, height, horizon, palette, weather, random, seed);
+    const windDirection = cityRandom(seed ^ 0xee52d71b)() < 0.5 ? -1 : 1;
+    const atmosphere = createWeatherView(width, height, horizon, palette, weather, random, seed, windDirection);
     view = {
       width, height, horizon, sunX, radius, sunY, sky, starField, stars, moon, lunarDisc, far, near, farFrame,
-      nearFrame, flight, flightContext, water, shore, coast, motes, reflections, reflection, reflectionContext,
-      flightReflection, starReflection, atmosphere, shoreEvents: createShoreEvents(seed, palette)
+      nearFrame, skyDetails, detailContext, water, shore, coast, motes, reflections, reflection, reflectionContext,
+      detailReflection, skyReflectionScale, starReflection, atmosphere, shoreEvents: createShoreEvents(seed, palette, windDirection)
     };
   }
 
@@ -394,7 +394,7 @@ function createSignalCity(waterLevel) {
     const departure = 3 + random() * 9;
     const duration = 10 + random() * 8;
     const elapsed = time % intervalLength - departure;
-    if (elapsed < 0 || elapsed >= duration || (interval > 0 && random() < 0.25)) return false;
+    if (elapsed < 0 || elapsed >= duration || (interval > 0 && random() < 0.25)) return;
 
     const direction = random() < 0.5 ? -1 : 1;
     const progress = elapsed / duration;
@@ -439,13 +439,12 @@ function createSignalCity(waterLevel) {
       ctx.fillRect(-7, 0, 1, 1);
     }
     ctx.restore();
-    return true;
   }
 
   function drawFlock(ctx, time, scrollSpeed, cameraX, cameraY, visibility) {
     const { width, horizon } = view;
     const birds = murmuration.sample(time, width, horizon, scrollSpeed);
-    if (!birds.length) return false;
+    if (!birds.length) return;
     const beatAge = time - lastBeat;
     const beatLift = beatAge >= 0 && beatAge < 0.19 ? Math.sin(beatAge / 0.19 * Math.PI) : 0;
     const kickAge = time - lastKick;
@@ -461,7 +460,6 @@ function createSignalCity(waterLevel) {
       ctx.fillRect(x + bird.wingspan, y + wing, 1, 1);
     }
     ctx.globalAlpha = 1;
-    return true;
   }
 
   function waterline(width, height) {
@@ -473,7 +471,8 @@ function createSignalCity(waterLevel) {
     const horizon = waterline(width, height);
     const {
       sunX, radius, sunY, sky, starField, stars, moon, lunarDisc, far, near, farFrame, nearFrame, water, shore, coast,
-      flight, flightContext, flightReflection, motes, reflections, reflection, reflectionContext, atmosphere
+      skyDetails, detailContext, detailReflection, skyReflectionScale, motes, reflections,
+      reflection, reflectionContext, atmosphere
     } = view;
     const weather = atmosphere.conditionsAt(time);
     const { bass, middle, treble } = energy;
@@ -484,12 +483,12 @@ function createSignalCity(waterLevel) {
     const nearCameraX = distance - pointer.x * 7;
     if (coast) {
       coast.land.fill(0);
-      coast.nearLand.fill(0);
+      coast.paths.length = 0;
       coast.beacons.length = 0;
     }
     const terrain = terrainProfiles[terrainIndex];
     const farShift = composeTerrain(farFrame, far, farCameraX, time, middle, coast);
-    const nearShift = composeTerrain(nearFrame, near, nearCameraX, time, middle, coast, terrain.beams ? horizon : 0, coast?.nearLand);
+    const nearShift = composeTerrain(nearFrame, near, nearCameraX, time, middle, coast, terrain.beams ? horizon : 0);
     ctx.drawImage(sky, 0, 0);
     if (starField) {
       ctx.globalAlpha = weather.starVisibility;
@@ -498,15 +497,13 @@ function createSignalCity(waterLevel) {
     }
     if (lunarDisc) drawShootingStar(ctx, time, width, horizon, seed, weather.starVisibility, pointer, lunarDisc);
     drawSkyLight(ctx, sunX, sunY, radius, bass, weather.sunVisibility, moon);
-    flightContext.clearRect(0, 0, width, horizon);
+    detailContext.clearRect(0, 0, width, horizon);
     const { urban } = terrain;
-    const hasBeam = coast?.beacons.length > 0;
-    if (hasBeam) drawLighthouseBeams(flightContext, coast, width, horizon, time, palette, weather.sunVisibility);
-    const hasPlane = urban && drawPlane(flightContext, width, horizon, time, weather.sunVisibility, pointer);
-    const hasFlock = drawFlock(flightContext, time, farSpeed, farCameraX, pointer.y, weather.sunVisibility);
-    const flightVisible = hasBeam || hasPlane || hasFlock;
-    if (flightVisible) ctx.drawImage(flight, 0, 0);
-    atmosphere.drawClouds(ctx, time, pointer, weather.intensity);
+    if (coast?.beacons.length) drawLighthouseBeams(detailContext, coast, width, horizon, time, palette, weather.sunVisibility);
+    if (urban) drawPlane(detailContext, width, horizon, time, weather.sunVisibility, pointer);
+    drawFlock(detailContext, time, farSpeed, farCameraX, pointer.y, weather.sunVisibility);
+    atmosphere.drawClouds(detailContext, time, pointer, weather.intensity);
+    ctx.drawImage(skyDetails, 0, 0);
 
     ctx.fillStyle = palette.voice;
     for (const mote of motes) {
@@ -537,19 +534,15 @@ function createSignalCity(waterLevel) {
       reflectionContext.fillRect(0, 0, reflection.width, reflection.height);
       reflectionContext.restore();
     }
-    if (flightVisible) {
-      // Reflect the visible silhouettes, excluding anything behind the terrain.
-      flightContext.globalCompositeOperation = 'destination-out';
-      flightContext.drawImage(farFrame, farShift, 0);
-      flightContext.drawImage(nearFrame, nearShift, 0);
-      flightContext.globalCompositeOperation = 'source-over';
-      const surface = flightReflection.getContext('2d');
-      const flightReflectionScale = 0.45;
-      surface.resetTransform();
-      surface.clearRect(0, 0, flightReflection.width, flightReflection.height);
-      surface.setTransform(1, 0, 0, -flightReflectionScale, 0, horizon * flightReflectionScale);
-      surface.drawImage(flight, 0, 0);
-    }
+    // Mirror the actual moving sky once, with everything behind the skyline removed.
+    detailContext.globalCompositeOperation = 'destination-out';
+    detailContext.drawImage(farFrame, farShift, 0);
+    detailContext.drawImage(nearFrame, nearShift, 0);
+    detailContext.globalCompositeOperation = 'source-over';
+    const surface = detailReflection.getContext('2d');
+    surface.setTransform(1, 0, 0, -skyReflectionScale, 0, detailReflection.height);
+    surface.clearRect(0, 0, width, horizon);
+    surface.drawImage(skyDetails, 0, 0);
     ctx.globalAlpha = 1;
     if (urban) drawTransit(ctx, width, horizon, time, middle);
     ctx.drawImage(water, 0, 0);
@@ -565,10 +558,8 @@ function createSignalCity(waterLevel) {
       ctx.globalAlpha = row % 2 === 0 ? opacity : opacity * 0.48;
       const span = right - left;
       ctx.drawImage(reflection, left - shift, row, span, 1, left, horizon + row, span, 1);
-      if (flightVisible) {
-        ctx.globalAlpha = (row % 2 === 0 ? 0.58 : 0.38) * (1 - depth * 0.7);
-        ctx.drawImage(flightReflection, left - shift, row, span, 1, left, horizon + row, span, 1);
-      }
+      ctx.globalAlpha = (row % 2 === 0 ? 0.58 : 0.38) * (1 - depth * 0.7);
+      ctx.drawImage(detailReflection, left - shift, row, span, 1, left, horizon + row, span, 1);
     }
     if (stars) drawReflectedStars(ctx, view, palette, time, bass, farShift, nearShift, weather);
     const glint = palette.daylight ? '#9cd7ed' : palette.neon;
@@ -591,7 +582,7 @@ function createSignalCity(waterLevel) {
       ctx.drawImage(shore, shore.width - shoreX, horizon - 5);
     }
     if (terrain.surf) drawCoastalSurf(ctx, coast.land, width, horizon, time, nearCameraX, weather.chop, palette);
-    view.shoreEvents(ctx, width, horizon, time, nearCameraX, coast?.nearLand, weather.chop);
+    view.shoreEvents(ctx, width, horizon, time, nearCameraX, coast, weather.chop);
     drawFishJump(ctx, width, height, horizon, time, scrollSpeed, fishJumps.current(time), palette);
     if (wordReflection) drawWordReflection(ctx, wordReflection, horizon, time, bass, weather.chop);
     atmosphere.drawAir(ctx, time, bass, scrollSpeed, weather.intensity);
@@ -612,28 +603,32 @@ function createSignalCity(waterLevel) {
       return `Audio-reactive pixel-art ${terrainProfiles[terrainIndex].name} ${timeOfDay} with ${landscapeWeather[weatherIndex].description}`;
     },
     get settings() {
-      return { palette, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, scrollDirection };
+      return { palette, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, scrollDirection, night, seed };
     },
-    setScene(scene, previous) {
-      const pitchClass = scene.tonic % 12;
-      const shapeCode = waveformNames.indexOf(scene.leadShape);
-      const alternatives = cityPalettes.filter(candidate => candidate.family !== previous.palette.family);
-      const colorRoll = Math.floor(Math.random() * alternatives.length);
-      palette = alternatives[(pitchClass + shapeCode + colorRoll) % alternatives.length];
-      const terrainCount = terrainProfiles.length;
-      terrainIndex = previous.terrainIndex < 0
-        ? Math.floor(Math.random() * terrainCount)
-        : (previous.terrainIndex + 1 + Math.floor(Math.random() * (terrainCount - 1))) % terrainCount;
-      weatherIndex = palette.daylight
-        ? 0
-        : (previous.weatherIndex + 1 + Math.floor(Math.random() * (landscapeWeather.length - 1))) %
-          landscapeWeather.length;
-      sunSlot = (previous.sunSlot + 1 + Math.floor(Math.random() * 2)) % 3;
-      sunHeightSlot = (previous.sunHeightSlot + 1 + Math.floor(Math.random() * 2)) % 3;
-      scrollDirection = previous.scrollDirection;
-      night = !palette.daylight && Math.random() < 0.48;
+    setScene(scene, previous, saved) {
+      if (saved) {
+        ({ palette, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, scrollDirection, night, seed } = saved);
+      } else {
+        const pitchClass = scene.tonic % 12;
+        const shapeCode = waveformNames.indexOf(scene.leadShape);
+        const alternatives = cityPalettes.filter(candidate => candidate.family !== previous.palette.family);
+        const colorRoll = Math.floor(Math.random() * alternatives.length);
+        palette = alternatives[(pitchClass + shapeCode + colorRoll) % alternatives.length];
+        const terrainCount = terrainProfiles.length;
+        terrainIndex = previous.terrainIndex < 0
+          ? Math.floor(Math.random() * terrainCount)
+          : (previous.terrainIndex + 1 + Math.floor(Math.random() * (terrainCount - 1))) % terrainCount;
+        weatherIndex = palette.daylight
+          ? 0
+          : (previous.weatherIndex + 1 + Math.floor(Math.random() * (landscapeWeather.length - 1))) %
+            landscapeWeather.length;
+        sunSlot = (previous.sunSlot + 1 + Math.floor(Math.random() * 2)) % 3;
+        sunHeightSlot = (previous.sunHeightSlot + 1 + Math.floor(Math.random() * 2)) % 3;
+        scrollDirection = previous.scrollDirection;
+        night = !palette.daylight && Math.random() < 0.48;
+        seed = (scene.bpm << 20) ^ (scene.tonic << 12) ^ Math.floor(Math.random() * 0xffffffff);
+      }
       tempo = scene.bpm;
-      seed = (scene.bpm << 20) ^ (scene.tonic << 12) ^ Math.floor(Math.random() * 0xffffffff);
       view = null;
       murmuration = createMurmuration(seed ^ 0x27d4eb2f);
       fishJumps = createFishJumps(seed ^ 0x343fd);

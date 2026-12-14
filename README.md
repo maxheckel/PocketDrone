@@ -52,9 +52,11 @@ The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word 
 
 Open `public/index.html` in your browser. For Laravel Forge, use an HTML site with `/public` as the web directory.
 
+Use your keyboard's **Play/Pause** key to pause or resume, **Next Track** to generate a new song, and **Previous Track** to restart the preceding song with its original landscape. You can go back up to 20 tracks, including automatic song changes. History stays in this tab and survives reloads when session storage is available. Skipping while paused keeps playback paused.
+
 The browser adds a quiet synthesized voice that sings generated words and short lyrics in the song's scale. A new song brings a new landscape, with a roughly 42-second dissolve for automatic changes and a short dissolve when you click Randomize. The playback controls show the current tonic, scale, tempo, and meter.
 
-The web and Pi 5 players share 20 procedurally drawn landscapes. They include a lakeside station, tidal gates, salt flats, a willow marsh, a stone viaduct, a bamboo inlet, an empty beach, offshore turbines and misty limestone peaks. Any landscape can have passing walkers, breaking waves, windblown spray, fireflies and sailboats. These animations use the playback clock and pause with the music.
+The web and Pi 5 players share 20 procedurally drawn landscapes. They include a lakeside station, tidal gates, salt flats, a willow marsh, a stone viaduct, a bamboo inlet, an empty beach, offshore turbines and misty limestone peaks. Each scene randomly chooses whether to include walkers and fireflies. They stay for the scene, with island walkers following their patch of land as it scrolls. Sailboats follow curved routes downwind, and the clouds, spray and sails share the same wind direction. These animations use the playback clock and pause with the music.
 
 ## Raspberry Pi 5 and Pirate Audio PIM483
 

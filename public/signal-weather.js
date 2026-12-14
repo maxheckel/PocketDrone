@@ -222,7 +222,7 @@ function createStormIntensity(seed) {
   };
 }
 
-function createWeatherView(width, height, horizon, palette, weather, random, seed) {
+function createWeatherView(width, height, horizon, palette, weather, random, seed, windDirection) {
   const clouds = Array.from({ length: weather.cloudCount }, (_, index) => {
     const span = Math.max(21, Math.round(width * (0.18 + random() * 0.23)));
     const cloudHeight = Math.max(5, Math.round(horizon * (0.05 + random() * 0.12)));
@@ -295,7 +295,7 @@ function createWeatherView(width, height, horizon, palette, weather, random, see
       const cover = stormIntensity ? 0.55 + intensity * 0.72 : 1;
       for (const cloud of clouds) {
         const length = width + cloud.sprite.width;
-        const offset = (cloud.x * length + time * cloud.speed) % length;
+        const offset = ((cloud.x * length + time * cloud.speed * windDirection) % length + length) % length;
         const x = Math.round(offset - cloud.sprite.width + camera.x * (2 + cloud.depth * 3));
         const y = cloud.y + Math.round(camera.y * (cloud.depth + 1));
         ctx.globalAlpha = Math.min(1, cloud.opacity * cover);
@@ -311,7 +311,7 @@ function createWeatherView(width, height, horizon, palette, weather, random, see
       }
       ctx.fillStyle = palette.voice;
       const density = 0.08 + intensity * 0.92;
-      const wind = rain ? 0.26 + intensity * 0.47 : intensity ** 2 * 0.32;
+      const wind = windDirection * (rain ? 0.26 + intensity * 0.47 : intensity ** 2 * 0.32);
       for (let i = 0; i < particles.length; i++) {
         const strength = Math.min(1, (density - i / particleCount) * 12);
         if (strength <= 0) break;
@@ -327,14 +327,14 @@ function createWeatherView(width, height, horizon, palette, weather, random, see
         const y = Math.floor(phase * particle.speed);
         const remaining = particle.impactY - y;
         const sway = rain ? 0 : (Math.sin(remaining * 0.05 + particle.sway) - Math.sin(particle.sway)) * 5;
-        const drift = remaining * wind + sway;
+        const drift = sway - remaining * wind;
         const x = wrapX(Math.round(particle.x + drift - time * scrollSpeed));
         const opacity = rain ? 0.15 + particle.size * 0.24 + bass * 0.1 : 0.24 + particle.size * 0.55;
         ctx.globalAlpha = opacity * strength * (0.58 + intensity * 0.42);
         if (rain) {
           const length = 2 + Math.floor(particle.size * (3 + intensity * 10));
           for (let offset = 0; offset < Math.min(remaining, length); offset++) {
-            ctx.fillRect(wrapX(x - Math.round(offset * wind)), y + offset, 1, 1);
+            ctx.fillRect(wrapX(x + Math.round(offset * wind)), y + offset, 1, 1);
           }
         } else {
           const size = particle.size > 0.92 - intensity * 0.29 ? 2 : 1;

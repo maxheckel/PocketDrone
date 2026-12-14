@@ -311,7 +311,7 @@ function createSignalMonitor(audio, analyser) {
         draw();
       });
     },
-    setScene(scene, start, manual) {
+    setScene(scene, start, manual, savedLandscape) {
       const first = !hasSong;
       hasSong = true;
       let previous = incoming && incoming.blend >= 0.5
@@ -321,7 +321,7 @@ function createSignalMonitor(audio, analyser) {
         previous = { ...previous, terrainIndex: -1, palette: {}, scrollDirection: Math.random() < 0.5 ? -1 : 1 };
       }
       const city = createSignalCity(waterLevel);
-      city.setScene(scene, previous);
+      city.setScene(scene, previous, savedLandscape);
       if (first || reducedMotion.matches) {
         landscape = { city, start };
         incoming = undefined;
@@ -333,6 +333,7 @@ function createSignalMonitor(audio, analyser) {
       lastThemeUpdate = -Infinity;
       pendingBeats.length = 0;
       draw();
+      return city.settings;
     },
     setPlaying(playing) {
       if (running === playing) return;

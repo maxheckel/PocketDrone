@@ -1,4 +1,4 @@
-function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed') {
+function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHistory) {
   let scene;
   let playbackRequested = false;
   let noteTimer;
@@ -23,14 +23,22 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed') {
     }
   }
 
-  function startSong(startsAt, fadeSeconds, { leadIn = 0.12, manual = false } = {}) {
+  function startSong(startsAt, fadeSeconds, { leadIn = 0.12, manual = false, replay } = {}) {
     const now = audio.currentTime;
     if (fadingTrack) fadeTrack(fadingTrack, now, 0.06, 0);
     fadingTrack = currentTrack;
     if (fadingTrack) fadeTrack(fadingTrack, startsAt, fadeSeconds, 0);
 
-    scene = randomScene(scene, startsAt + leadIn, voiceMode);
-    if (fadingTrack) scene.nextWordAt = Math.max(scene.nextWordAt, startsAt + fadeSeconds + 1.5);
+    const beatAt = startsAt + leadIn;
+    scene = replay?.scene ?? randomScene(scene, beatAt, voiceMode);
+    if (replay) {
+      scene.nextWordAt += beatAt - scene.nextBeatAt;
+      scene.nextBeatAt = beatAt;
+    } else if (fadingTrack) {
+      scene.nextWordAt = Math.max(scene.nextWordAt, startsAt + fadeSeconds + 1.5);
+    }
+    // Keep each performance independent of the outgoing synth during a crossfade.
+    const seed = replay?.seed ?? (trackHistory && Math.floor(Math.random() * 0x100000000));
     const output = audio.createGain();
     output.gain.value = 0;
     output.connect(analyser);
@@ -38,7 +46,7 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed') {
     track.synth = createSynth(audio, output, {
       queueBeat(...event) { if (track === currentTrack) monitor.queueBeat(...event); },
       setWord(...event) { if (track === currentTrack) monitor.setWord(...event); }
-    });
+    }, trackHistory ? cityRandom(seed) : undefined);
     track.drone = track.synth.startDrone(scene, startsAt);
     currentTrack = track;
     fadeTrack(track, startsAt, fadeSeconds, 1);
@@ -47,9 +55,10 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed') {
     const secondsPerBar = scene.stepsPerBar * 30 / scene.bpm;
     const earliestBar = Math.max(firstPassSteps / scene.stepsPerBar, Math.ceil(300 / secondsPerBar));
     const latestBar = Math.floor(900 / secondsPerBar);
-    const bars = earliestBar + Math.floor(Math.random() * (latestBar - earliestBar + 1));
+    const bars = replay?.bars ?? (earliestBar + Math.floor(Math.random() * (latestBar - earliestBar + 1)));
     automaticChangeAt = scene.nextBeatAt + bars * secondsPerBar;
-    monitor.setScene(scene, startsAt, manual);
+    const landscape = monitor.setScene(scene, startsAt, manual, replay?.landscape);
+    if (!replay) trackHistory?.remember({ scene, seed, bars, landscape });
   }
 
   function scheduleNotes() {
@@ -88,6 +97,10 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed') {
     },
     randomize() {
       startSong(audio.currentTime + 0.015, 1.2, { manual: true });
+    },
+    previous() {
+      const replay = trackHistory?.previous();
+      if (replay) startSong(audio.currentTime + 0.015, 1.2, { manual: true, replay });
     }
   };
 }

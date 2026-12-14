@@ -1,58 +1,57 @@
-// Two independent rhythms leave quiet stretches between passing visitors and
-// short bursts of weather. Everything moves on the player's pausable clock.
-function createShoreEvents(seed, palette) {
+// Pick a continuous stretch of foreground when the terrain tile is built.
+// This keeps the same island walk even when only its edge is visible.
+function islandFootpath(land, width, seed, index) {
+  const random = terrainRandom(seed ^ 0x45a503f1, index);
+  let run = 0;
+  let longest = 0;
+  let start;
+  for (let x = 0; x < width; x++) {
+    run = land[4 * x + 3] ? run + 1 : 0;
+    if (run > longest) {
+      longest = run;
+      start = x - run + 1;
+    }
+  }
+  if (longest < 19) return;
+  return {
+    center: start + (longest - 1) / 2,
+    range: Math.min(32, Math.floor((longest - 1) / 2) - 5),
+    phase: random() * Math.PI * 2
+  };
+}
+
+// Residents last for the scene. Boats and gusts follow independent schedules.
+function createShoreEvents(seed, palette, windDirection) {
   const foam = interpolateColor(palette.haze, '#e1f8f9', 0.76);
   const hull = interpolateColor(palette.ink, '#382a35', 0.38);
   const sail = interpolateColor(palette.light, '#fff0d6', 0.57);
   const shirt = interpolateColor(palette.neon, '#ffa342', 0.52);
   const glow = interpolateColor(palette.light, '#fff88c', 0.68);
-  const visitors = [walk, sailboat, fireflies];
-  const gusts = [breakers, spray];
-  let visitor, gust;
+  const random = cityRandom(seed ^ 0x43ca1bd7);
+  const walkers = random() < 0.38;
+  const bugs = random() < 0.42;
+  const pair = random() < 0.37;
+  const phase = random() * Math.PI * 2;
+  const pace = 2.7 + random() * 1.5;
+  let boat, gust;
 
-  function event(time, choices, period, salt, last) {
-    const index = Math.floor(time / period);
-    if (last?.index === index) return last;
-    const random = terrainRandom(seed ^ salt, index);
-    const draw = choices[Math.floor(random() * choices.length)];
-    const duration = draw === sailboat ? 21 + random() * 4 :
-      choices === visitors ? 9 + random() * 6 : 4.5 + random() * 2;
+  function weatherEvent(index) {
+    const r = terrainRandom(seed ^ 0x3425a11d, index);
+    const draw = r() < 0.5 ? breakers : spray;
+    const duration = 4.5 + r() * 2;
     return {
-      index, draw, duration, start: index * period + 1 + random() * (period - duration - 2),
-      direction: random() < 0.5 ? -1 : 1, anchor: 0.2 + random() * 0.6,
-      phase: random() * 6.28, pair: random() < 0.37, speed: 2.7 + random() * 1.5
+      index, draw, duration, start: index * 14 + 1 + r() * (12 - duration),
+      direction: windDirection, anchor: 0.2 + r() * 0.6,
+      phase: r() * 6.28
     };
   }
 
-  // Find a continuous stretch of the moving foreground, never a gap between islands.
-  function footpath(land, width, target, length) {
-    if (!land) return Math.max(length, Math.min(width - length, target));
-    let best, run = 0;
-    for (let x = 0; x < width; x++) {
-      run = land[x] ? run + 1 : 0;
-      if (run < length * 2 + 1) continue;
-      const mid = x - length;
-      if (best === undefined || Math.abs(mid - target) < Math.abs(best - target)) best = mid;
-    }
-    return best;
-  }
-
-  function walk(ctx, e, age, width, y, offset, land) {
-    const half = Math.min(Math.floor(width / 6), Math.ceil(e.duration * e.speed / 2));
-    const group = e.pair ? 2 : 1;
-    if (e.center === undefined) {
-      let mid;
-      for (e.range = half; e.range >= 6; e.range -= 3) {
-        mid = footpath(land, width, e.anchor * width, e.range + 4 * group);
-        if (mid !== undefined) break;
-      }
-      if (mid === undefined) return;
-      e.center = mid + offset;
-    }
-    for (let i = 0; i < group; i++) {
-      const x = Math.round(e.center - offset + e.direction * (e.range * (age * 2 / e.duration - 1) - 6 * i));
-      if (x < 1 || x >= width - 1 || (land && !land[x])) continue;
-      const stride = Math.sin(age * 5.7 + i * 1.9);
+  function walk(ctx, width, y, time, center, range, angle) {
+    const position = center + range * Math.sin(angle + time * pace / range);
+    for (let i = 0; i < (pair ? 2 : 1); i++) {
+      const x = Math.round(position) + (pair ? i * 6 - 3 : 0);
+      if (x < -1 || x > width) continue;
+      const stride = Math.sin(time * 5.7 + i * 1.9);
       const spread = Math.abs(stride) > 0.52 ? 1 : 0;
       const top = y - (width < 200 ? 7 : 8) + (i && spread);
       ctx.fillStyle = hull;
@@ -69,54 +68,102 @@ function createShoreEvents(seed, palette) {
     }
   }
 
-  function sailboat(ctx, e, age, width, y) {
-    const t = age / e.duration;
-    const dir = e.direction;
-    const h = Math.max(9, Math.min(18, Math.round(y * 0.115)));
-    const half = Math.round(h * 0.51);
-    const x = Math.round((dir > 0 ? t : 1 - t) * (width + h * 2) - h);
-    const base = y + Math.round(5 + h * e.anchor + 0.7 * Math.sin(age * 2.1));
+  // Each leg curves toward or away from shore, always moving downwind.
+  const crossingPeriod = 54;
+  function voyage(index) {
+    const r = terrainRandom(seed ^ 0x5bf03635, index);
+    if (r() < 0.36) return { index };
+    const legs = 3 + Math.floor(r() * 3);
+    const duration = 25 + legs * 2 + r() * 7;
+    const start = index * crossingPeriod + 1 + r() * (crossingPeriod - 2 - duration);
+    const nearFirst = r() < 0.5;
+    const depths = Array.from({ length: legs + 1 }, (_, i) =>
+      (i % 2 === 0) === nearFirst ? 0.39 + r() * 0.15 : 0.11 + r() * 0.13);
+    const surge = 0.26 + r() * 0.35;
+    function position(age) {
+      const t = Math.max(0, Math.min(1, age / duration));
+      const i = Math.min(legs - 1, Math.floor(t * legs));
+      const angle = (t * legs - i) * Math.PI;
+      const depth = depths[i] + (depths[i + 1] - depths[i]) * (1 - Math.cos(angle)) / 2;
+      // Speed up on the broadside and slow during turns. surge < 1 keeps x monotonic.
+      const progress = t + surge * Math.sin(2 * angle) / (2 * Math.PI * legs);
+      return { x: 0.5 + windDirection * (progress - 0.5) * 1.24, depth };
+    }
+    return { index, start, duration, position };
+  }
+
+  function sailboat(ctx, course, age, width, y) {
+    const water = ctx.canvas.height - y;
+    const now = course.position(age);
+    const past = course.position(age - 0.15);
+    const ahead = course.position(age + 0.15);
+    const dx = (ahead.x - past.x) * width;
+    const dy = (ahead.depth - past.depth) * water;
+    const heading = dx / Math.max(0.001, Math.hypot(dx, dy * 2));
+    const x = Math.round(now.x * width);
+    const base = y + Math.round(now.depth * water + 0.65 * Math.sin(age * 2.1));
+    const size = Math.max(12, Math.min(24, y * 0.15));
+    const h = Math.round(size * (0.9 + now.depth * 0.44));
+    const half = Math.round(h * (0.21 + 0.32 * Math.abs(heading)));
+
+    // Sample the same route behind the stern, even while turning.
+    for (let i = 1; i <= 10; i++) {
+      const wake = course.position(age - i * 0.15);
+      const wx = Math.round(wake.x * width);
+      const wy = y + Math.round(wake.depth * water);
+      ctx.globalAlpha = (11 - i) * 0.066;
+      ctx.fillStyle = foam;
+      ctx.fillRect(wx - 1, wy + (i % 2), 3, 1);
+      if (i % 2) ctx.fillRect(wx - 1, wy + 2, 2, 1);
+    }
+    ctx.globalAlpha = 1;
     const row = (a, b, height, color) => {
-      const left = x + (dir > 0 ? a : -b);
+      const left = x + a;
       ctx.fillStyle = color;
       ctx.fillRect(left, base - height, b - a + 1, 1);
       if (height % 3 === 1) return;
       ctx.fillStyle = color + '60';
       ctx.fillRect(left + Math.round(Math.sin(height + age * 3) * 2), base + 2 + height, b - a + 1, 1);
     };
-    for (let i = 3; i < h; i++) {
-      const spread = Math.floor((h - i) * 0.41);
-      row(-spread, 0, i, sail);
-      if (spread > 1) row(2, spread, i, palette.neon);
+    for (let i = 4; i < h; i++) {
+      const spread = (h - i) * 0.45;
+      const main = Math.round(spread * (0.52 + 0.48 * Math.abs(heading)));
+      const jib = Math.round(spread * Math.abs(heading) * 0.75);
+      row(heading > 0 ? -main : 0, heading > 0 ? 0 : main, i, sail);
+      if (jib >= 2) row(heading > 0 ? 2 : -jib, heading > 0 ? jib : -2, i, palette.neon);
     }
-    row(0, 2, h, shirt);
-    row(-half, half, 2, hull);
-    row(-half + 1, half - 1, 1, hull);
-    row(-half + 2, half - 2, 0, hull);
-    ctx.fillStyle = foam + 'ab';
-    for (let j = 0; j < 4; j++) {
-      ctx.fillRect(x - dir * (half + j * 4) - 2, base + (j % 2) + 1, 3, 1);
-    }
+    row(Math.min(0, 3 * windDirection), Math.max(0, 3 * windDirection), h, shirt);
+    row(-half, half, 3, hull);
+    row(-half + 1, half - 1, 2, hull);
+    row(-half + 2, half - 2, 1, hull);
+    row(-half + 3, half - 3, 0, hull);
   }
 
-  function fireflies(ctx, e, age, width, y, offset) {
-    const alpha = ctx.globalAlpha;
+  function fireflies(ctx, width, y, time, offset) {
+    // Stagger the lights across the whole shoreline. Wrap beyond the canvas
+    // edges so the swarm keeps drifting with the land for the entire song.
+    const span = width + 8;
+    const count = Math.max(18, Math.ceil(span / 7));
+    const drift = (offset % span + span) % span;
     ctx.fillStyle = glow;
-    for (let i = 0; i < 23; i++) {
-      const p = e.phase + i * 2.4;
-      const x = Math.round(width * e.anchor - (offset - e.origin) + Math.sin(p) * 26 + Math.cos(p + age * 0.67) * 9);
-      const dy = Math.round(4 + (0.5 + 0.5 * Math.sin(i * 7.2 + age * 0.47)) * 17 + 3 * Math.cos(age * 1.9 + i));
-      const pulse = Math.max(0, Math.sin(p + age * (1.6 + i % 3 * 0.23)));
-      ctx.globalAlpha = alpha * pulse * 0.18;
+    for (let i = 0; i < count; i++) {
+      const p = phase + i * 2.4;
+      const wander = Math.sin(p) * 12 + Math.cos(p + time * 0.67) * 9;
+      const x = Math.round((i * span / count + wander - drift + 2 * span) % span) - 4;
+      const dy = Math.round(12 + 8 * Math.sin(i * 7.2 + time * 0.47) + 3 * Math.cos(time * 1.9 + i));
+      const pulse = 0.5 + 0.5 * Math.sin(p + time * (1.6 + i % 3 * 0.23));
+      const light = 0.26 + 0.74 * pulse * pulse;
+      ctx.globalAlpha = light * 0.18;
       ctx.fillRect(x - 1, y - dy - 1, 3, 3);
-      ctx.globalAlpha = alpha * pulse;
+      ctx.globalAlpha = light;
       ctx.fillRect(x, y - dy, 1, 1);
-      ctx.globalAlpha *= 0.4;
-      ctx.fillRect(x + Math.round(Math.sin(i + age * 2)), y + Math.round(dy * 0.62), 2, 1);
+      ctx.globalAlpha = light * 0.4;
+      ctx.fillRect(x + Math.round(Math.sin(i + time * 2)), y + Math.round(dy * 0.62), 2, 1);
     }
+    ctx.globalAlpha = 1;
   }
 
-  function breakers(ctx, e, age, width, y, offset, land, chop) {
+  function breakers(ctx, e, age, width, y, offset, coast, chop) {
     const alpha = ctx.globalAlpha;
     const anchor = Math.round(e.anchor * width - (offset - e.origin));
     const strength = Math.min(1.45, 0.68 + chop * 0.34);
@@ -133,7 +180,7 @@ function createShoreEvents(seed, palette) {
         ctx.globalAlpha = envelope * 0.74;
         ctx.fillStyle = foam;
         ctx.fillRect(x, depth, 1, phase < 0 || crest < 0 ? 1 : 2);
-        if (phase < 0 || phase > 0.74 || (land && !land[x])) continue;
+        if (phase < 0 || phase > 0.74 || (coast && !coast.land[x])) continue;
         const arc = 4 * phase * (0.74 - phase) * strength;
         const lift = Math.round(arc * (5 + crest * 2.7));
         ctx.globalAlpha = envelope * 0.63;
@@ -143,30 +190,41 @@ function createShoreEvents(seed, palette) {
     }
   }
 
-  function spray(ctx, e, age, width, y, offset, land, chop) {
+  function spray(ctx, e, age, width, y, offset, coast, chop) {
     const alpha = ctx.globalAlpha;
-    const center = e.anchor * width - (offset - e.origin) + (age / e.duration - 0.5) * width * e.direction;
+    const center = width * (e.anchor + (age / e.duration - 0.5) * e.direction);
     ctx.fillStyle = foam;
     for (let i = 0; i < 32; i++) {
       const t = (i * 0.618 + age * 0.69) % 1;
-      const x = Math.round(center + Math.sin(i * 2.37 + e.phase) * 43 + e.direction * t * 9);
+      const x = Math.round(center + Math.sin(i * 2.37 + e.phase) * 43);
       const base = y + 5 + (i * 17 % 21);
       ctx.globalAlpha = 0.55 * alpha * Math.sin(t * Math.PI);
       ctx.fillRect(x, base, 2 + i % 5, 1);
-      ctx.fillRect(x + Math.round(t * 7) * e.direction, base - Math.round(t * (1 - t) * 13 * chop), 1, 1);
+      ctx.fillRect(x + (3 + i % 5) * e.direction, base - Math.round(t * (1 - t) * 13 * chop), 1, 1);
     }
   }
 
-  return function draw(ctx, width, horizon, time, offset, land, chop) {
-    visitor = event(time, visitors, 29, 0x5bf03635, visitor);
-    gust = event(time, gusts, 14, 0x3425a11d, gust);
-    for (const e of [gust, visitor]) {
-      const age = time - e.start;
-      if (age < 0 || age >= e.duration) continue;
-      if (e.origin === undefined) e.origin = offset;
-      ctx.globalAlpha = Math.min(1, age, e.duration - age);
-      e.draw(ctx, e, age, width, horizon, offset, land, chop);
-      ctx.globalAlpha = 1;
+  return function draw(ctx, width, horizon, time, offset, coast, chop) {
+    if (walkers) {
+      if (coast) {
+        for (const path of coast.paths) walk(ctx, width, horizon, time, path.center, path.range, path.phase);
+      } else {
+        walk(ctx, width, horizon, time, width / 2, Math.max(1, width * 0.32), phase);
+      }
     }
+    if (bugs) fireflies(ctx, width, horizon, time, offset);
+    const crossing = Math.floor(time / crossingPeriod);
+    if (boat?.index !== crossing) boat = voyage(crossing);
+    if (boat.position && time >= boat.start && time < boat.start + boat.duration) {
+      sailboat(ctx, boat, time - boat.start, width, horizon);
+    }
+    const interval = Math.floor(time / 14);
+    if (gust?.index !== interval) gust = weatherEvent(interval);
+    const age = time - gust.start;
+    if (age < 0 || age >= gust.duration) return;
+    if (gust.origin === undefined) gust.origin = offset;
+    ctx.globalAlpha = Math.min(1, age, gust.duration - age);
+    gust.draw(ctx, gust, age, width, horizon, offset, coast, chop);
+    ctx.globalAlpha = 1;
   };
 }

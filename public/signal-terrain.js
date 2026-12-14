@@ -292,7 +292,8 @@ function createTerrainStrip(horizon, palette, seed, terrain, foreground) {
         const beacons = terrain.beams && foreground ? [] : undefined;
         const windows = terrain.paint(ctx, chunkWidth, horizon, palette, seed, foreground, origin, beacons) ?? [];
         const land = terrain.openWater ? ctx.getImageData(0, horizon, chunkWidth, 1).data : undefined;
-        cache.set(index, { sprite, windows, land, beacons });
+        const path = land && foreground ? islandFootpath(land, chunkWidth, seed, index) : undefined;
+        cache.set(index, { sprite, windows, land, beacons, path });
       }
       visible.push({ ...cache.get(index), left: origin - offset });
     }
