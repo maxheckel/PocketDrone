@@ -5,18 +5,18 @@ const coatColors = ['#ed8858', '#f3d37b', '#b7dfcd', '#6faaaa', '#7783b7', '#be6
 function walkingGroup(random, length = Infinity) {
   const wardrobe = coatColors.map((_, i) => i);
   const roll = random();
-  const count = roll < 0.53 ? 1 : roll < 0.90 || length < 31 ? 2 : 3;
+  const count = roll < 0.53 ? 1 : (roll < 0.90 || length < 31 ? 2 : 3);
   const spacing = length < 25 ? 6 : 6 + Math.floor(random() * 4);
   const half = Math.round((count - 1) * spacing / 2);
   const people = Array.from({ length: count }, (_, i) => ({
     offset: i * spacing - half,
     height: 7 + Math.floor(random() * 3),
     coat: wardrobe.splice(Math.floor(random() * wardrobe.length), 1)[0],
-    longCoat: random() < 0.3,
+    style: ['coat', 'parka', 'shirt', 'shirt'][Math.floor(random() * 4)],
     face: Math.floor(random() * 4),
     hair: Math.floor(random() * 4),
     hat: random() < 0.28,
-    accessory: random(),
+    accessory: ['pack', 'scarf', 'long hair', null, null][Math.floor(random() * 5)],
     cadence: 1.35 + random() * 0.65,
     phase: random() * Math.PI * 2
   }));
@@ -63,7 +63,10 @@ function createShoreEvents(seed, palette, windDirection) {
   const residents = walkers && walkingGroup(cityRandom(residentSeed ^ 0x4eb987c1));
   const coats = coatColors.map(color => {
     const cloth = interpolateColor(color, palette.neon, 0.24);
-    return { cloth, shade: interpolateColor(cloth, palette.ink, 0.32), reflection: cloth + '91' };
+    return {
+      cloth, shade: interpolateColor(cloth, palette.ink, 0.46),
+      highlight: interpolateColor(cloth, palette.light, 0.55), reflection: cloth + '91'
+    };
   });
   const faces = ['#86503c', '#bd7650', '#df9c65', '#ffd3a0'].map(color => interpolateColor(color, palette.light, 0.16));
   const hair = [hull, palette.ink, interpolateColor('#ad6544', palette.ink, 0.26), interpolateColor('#dbc497', palette.light, 0.2)];
@@ -90,19 +93,26 @@ function createShoreEvents(seed, palette, windDirection) {
       // Step with the distance traveled, so feet slow down at turns.
       const stride = Math.sin(distance * person.cadence + person.phase);
       const spread = Math.abs(stride) > 0.52 ? 1 : 0;
-      const top = y - person.height + (width < 200 ? 1 : 0);
+      const height = Math.max(7, person.height - (width < 200 ? 1 : 0));
+      const top = y - height;
       const back = x - facing;
       const left = Math.min(x, back);
+      const hip = y - (height > 7 ? 3 : 2);
       const coat = coats[person.coat];
       ctx.fillStyle = palette.ink;
-      ctx.fillRect(x, y - 3, 1, 2);
-      ctx.fillRect(x - spread, y - 1, 1, 1);
-      if (spread) ctx.fillRect(x + spread, y - 2, 1, 2);
+      ctx.fillRect(x, hip, 1, y - hip - 1);
+      ctx.fillRect(x - facing * spread, y - 1, 1, 1);
+      if (spread) ctx.fillRect(x + facing, y - 2, 1, 2);
       ctx.fillStyle = coat.cloth;
-      ctx.fillRect(left, top + 2, 2, y - top - (person.longCoat ? 4 : 5));
-      if (person.longCoat) ctx.fillRect(x - 1, y - 3, 3, 1);
+      ctx.fillRect(left, top + 2, 2, hip - top - 2);
+      if (person.style === 'coat') ctx.fillRect(x - 1, hip, 3, 1);
+      if (person.style === 'parka') ctx.fillRect(x + facing, top + 3, 1, hip - top - 3);
+      // A lit shoulder and shaded sleeve keep the outline readable as the scenery passes.
+      ctx.fillStyle = coat.highlight;
+      ctx.fillRect(x, top + 2, 1, 1);
       ctx.fillStyle = coat.shade;
-      ctx.fillRect(back + Math.round(stride), top + 3, 1, 2);
+      ctx.fillRect(back, top + 2, 1, hip - top - 2);
+      ctx.fillRect(back + Math.round(stride), hip - 1, 1, 1);
       ctx.fillStyle = hair[person.hair];
       ctx.fillRect(left, top, 2, 2);
       ctx.fillStyle = faces[person.face];
@@ -112,20 +122,20 @@ function createShoreEvents(seed, palette, windDirection) {
         ctx.fillRect(left, top - 1, 2, 1);
         ctx.fillRect(Math.min(back, x + facing), top, 3, 1);
       }
-      if (person.accessory < 0.22) {
-        ctx.fillStyle = hull; // backpack
+      if (person.accessory === 'pack') {
+        ctx.fillStyle = hull;
         ctx.fillRect(back - facing, top + 2, 1, 2);
-      } else if (person.accessory < 0.41) {
-        ctx.fillStyle = palette.light; // scarf
+      } else if (person.accessory === 'scarf') {
+        ctx.fillStyle = palette.light;
         ctx.fillRect(left, top + 2, 2, 1);
         ctx.fillRect(back - facing, top + 3, 1, 1);
-      } else if (person.accessory < 0.61) {
+      } else if (person.accessory === 'long hair') {
         ctx.fillStyle = hair[person.hair];
         ctx.fillRect(back, top + 1, 1, 3);
       }
       ctx.fillStyle = coat.reflection;
       ctx.fillRect(left, y + 2, 2, 1);
-      ctx.fillRect(left + Math.round(Math.sin(time * 3 + x)), y + 4, person.longCoat ? 2 : 1, 1);
+      ctx.fillRect(left + Math.round(Math.sin(time * 3 + x)), y + 4, person.style === 'coat' ? 2 : 1, 1);
     }
   }
 

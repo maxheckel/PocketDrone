@@ -66,7 +66,7 @@ Use your keyboard's **Play/Pause** key to pause or resume, **Next Track** to gen
 
 The browser adds a quiet synthesized voice that sings generated words and short lyrics in the song's scale. A new song brings a new landscape, with a roughly 42-second dissolve for automatic changes and a short dissolve when you click Randomize. The playback controls show the current tonic, scale, tempo, and meter.
 
-The web and Pi 5 players share 20 procedurally drawn landscapes. They include a lakeside station, tidal gates, salt flats, a willow marsh, a stone viaduct, a bamboo inlet, an empty beach, offshore turbines and misty limestone peaks. Walkers follow the terrain. Fireflies appear in about a quarter of scenes and stay for the song. A sailboat crosses about once every two minutes on average. Each crossing gets its own hull, sails, colors and curved route downwind. Waves slide up the shore and recede, leaving foam behind. These animations use the playback clock and pause with the music.
+The web and Pi 5 players share 20 procedurally drawn landscapes. They include a lakeside station, tidal gates, salt flats, a willow marsh, a stone viaduct, a bamboo inlet, an empty beach, offshore turbines and misty limestone peaks. Walkers travel alone or in groups of two or three. Each island gets its own residents with distinct clothes, heights and walking rhythms. Fireflies appear in about a quarter of scenes and stay for the song. A sailboat crosses about once every two minutes on average. Each crossing gets its own hull, sails, colors and curved route downwind. Waves slide up the shore and recede, leaving foam behind. These animations use the playback clock and pause with the music.
 
 ## Raspberry Pi 5 and Pirate Audio PIM483
 
