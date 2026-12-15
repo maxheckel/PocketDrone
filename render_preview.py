@@ -113,10 +113,13 @@ class Oscillator:
 
 
 class Pluck(Oscillator):
-    def __init__(self, table, attack_length, edge=None, sweep=0, depth=0):
+    def __init__(self, table, attack_length, edge=None, sweep=0, depth=0, sustain=0, level=256, cutoff=(188, 60),
+                 bass_sine=None):
         super().__init__(table)
         self.attack_length = attack_length
         self.edge, self.sweep, self.depth = edge, sweep, depth
+        self.sustain, self.level, self.cutoff = sustain, level, cutoff
+        self.bass_sine = bass_sine
         self.remaining = 0
         self.duration = 0
         self.tone = 0
@@ -126,7 +129,10 @@ class Pluck(Oscillator):
         self.duration = duration
         self.remaining = duration + wait
         self.tone = 0
-        self.peak = peak
+        self.peak = peak * self.level // 256
+        self.midpoint = self.peak * self.sustain // 256
+        self.attack = min(self.attack_length, max(1, duration // 3))
+        self.support = max(0, 36 - note) if self.bass_sine else 0
 
     def sample(self, mellow=False):
         if not self.remaining:
@@ -136,7 +142,15 @@ class Pluck(Oscillator):
             self.remaining -= 1
             return 0
         age = self.duration - self.remaining
-        attack = min(self.attack_length, age) * self.peak // self.attack_length
+        gain = self.peak
+        if age < self.attack:
+            gain = age * self.peak // self.attack
+        elif self.sustain:
+            half = self.duration // 2
+            if age < half:
+                gain -= (self.peak - self.midpoint) * (age - self.attack) // (half - self.attack)
+            else:
+                gain = self.midpoint * self.remaining // (self.duration - half)
         decay = self.remaining * 256 // self.duration
         self.remaining -= 1
         value = super().sample()
@@ -144,11 +158,19 @@ class Pluck(Oscillator):
         if age < self.sweep:
             mix = self.depth * (self.sweep - age) // self.sweep
             value += c_div((self.edge[self.phase >> 22] - value) * mix, 256)
+        if self.support:
+            # A quarter-cycle offset prevents cancellation with any signed sine partial.
+            second = self.bass_sine[((self.phase >> 21) + 256) & 1023]
+            fourth = self.bass_sine[((self.phase >> 20) + 256) & 1023]
+            value += c_div((4 * second + 3 * fourth) * self.support, 256)
         if mellow:
-            # Close a one-pole low-pass over the first half of the pluck.
-            self.tone += c_div((value - self.tone) * (60 + max(0, decay - 128)), 256)
+            start, end = self.cutoff
+            color = end + c_div((start - end) * max(0, decay - 128), 128)
+            self.tone += c_div((value - self.tone) * color, 256)
             value = self.tone
-        value = c_div(value * attack, 256)
+        value = c_div(value * gain, 256)
+        if self.sustain:
+            return value
         value = c_div(value * decay, 256)
         return c_div(value * (128 + decay // 2), 256)
 
@@ -391,6 +413,7 @@ class Section(NamedTuple):
     energy: int
     trade: bool
     bass_turn: int
+    bass_shift: int
 
 
 def phrase_notes(positions, degrees, length):
@@ -533,6 +556,8 @@ class PreviousSong(NamedTuple):
     drone: str = ""
     root: int = -1
     bass: str = ""
+    lead_style: str = ""
+    bass_style: str = ""
 
 
 def choose_other(rng, values, previous):
@@ -544,9 +569,27 @@ def choose_tone(rng, pool, *avoid):
     return rng.choice([name for name in pool if FAMILY[name] not in excluded])
 
 
-def moving_pluck(rng, tables, shape, attack, *avoid):
+ARTICULATIONS = ("snap", "reed", "swell", "ring")
+
+
+def moving_pluck(rng, tables, shape, style, bass, *avoid):
     edge = choose_tone(rng, WAVES, shape, *avoid)
-    return Pluck(tables[shape], attack, tables[edge], rng.randint(1600, 6400), rng.randint(64, 180))
+    # Short attacks can hit a little harder than sustained tones.
+    if style == "snap":
+        attack, sweep, mix = rng.randint(2, 6), rng.randint(23, 62), rng.randint(128, 217)
+        sustain, level, cutoff = rng.randint(38, 76), 292, (210, 38)
+    elif style == "reed":
+        attack, sweep, mix = rng.randint(8, 21), rng.randint(70, 137), rng.randint(28, 86)
+        sustain, level, cutoff = rng.randint(182, 220), 188, (185, 142)
+    elif style == "swell":
+        attack = rng.randint(18, 40) if bass else rng.randint(42, 95)
+        sweep, mix = rng.randint(105, 232), rng.randint(145, 221)
+        sustain, level, cutoff = rng.randint(147, 193), 225, (34, 168)
+    else:
+        attack, sweep, mix = rng.randint(3, 11), rng.randint(14, 34), rng.randint(64, 139)
+        sustain, level, cutoff = rng.randint(81, 114), 248, (234, 95)
+    return Pluck(tables[shape], attack * 32, tables[edge], sweep * 32, mix, sustain, level, cutoff,
+                 tables["sine"] if bass else None)
 
 
 class Song:
@@ -557,9 +600,11 @@ class Song:
         self.meter = meter
         self.steps_per_bar = meter.steps_per_bar
         self.step_length = step_length
-        self.bass_root = 29 + (tonic - 29) % 12 + (12 if rng.random() < 0.12 else 0)
-        self.lead_gate = rng.randint(7, 16)
-        self.bass_gate = rng.randint(9, 14)
+        self.lead_style = choose_other(rng, ARTICULATIONS, previous.lead_style)
+        self.bass_style = rng.choice([style for style in ARTICULATIONS
+                                     if style not in (self.lead_style, previous.bass_style)])
+        self.lead_gate = rng.randint(6, 10) if self.lead_style == "snap" else rng.randint(12, 16)
+        self.bass_gate = rng.randint(7, 10) if self.bass_style == "snap" else rng.randint(11, 15)
         self.pad_chance = 20 + rng.randint(0, 70) * 45 // 70
         self.groove = Groove(rng, meter, bpm, rng.randint(24, 54))
         self.clock = 0
@@ -574,9 +619,8 @@ class Song:
             shape = answer if i == 1 or (i and rng.random() < 0.4) else theme
             beats = rhythm if i < 2 or rng.random() < 0.35 else hook_rhythm(rng, meter, self.groove, bpm)
             self.motifs.append(random_motif(rng, start, bpm, scale, meter, self.groove, shape, beats))
-        self.octave = choose_other(rng, (1, 2, 3), previous.octave)
-        if self.octave == 1 and self.bass_root >= tonic + 12:
-            self.bass_root -= 12
+        self.octave = choose_other(rng, (0, 1, 1, 2, 2, 3), previous.octave)
+        self.bass_root = tonic if self.octave and rng.random() < 0.5 else tonic - 12
         self.returns = [0] * len(self.motifs)
         self.sections = self.arrange()
         self.index = self.position = 0
@@ -593,18 +637,24 @@ class Song:
         reprise = self.rng.randrange(2, len(order))
         order.insert(reprise, 0)
         order.append(0)
+        # Approach the returning theme in one-octave steps, then come home.
+        direction = 1 if self.octave == 0 or (self.octave < 3 and self.rng.random() < 0.5) else -1
+        reach = 2 if 0 <= self.octave + 2 * direction <= 3 and self.rng.random() < 0.58 else 1
+        depart = self.rng.randint(1, reprise - reach + 1)
+        home = self.rng.randint(reprise + reach, len(order) - 1)
+        answer_bass = self.rng.random() < 0.7
         sections = []
         for index, part in enumerate(order):
             motif = self.motifs[part]
             # Move only the answer away and back over four statements of this riff.
             shift = (0, 1, 2, 1)[self.returns[part] % 4] * self.groove.direction
             self.returns[part] += 1
-            octave = self.octave
-            if part and self.rng.random() < 0.44:
-                octave += 1 if octave == 1 else -1 if octave == 3 else self.rng.choice((-1, 1))
+            distance = max(0, min(reach, index - depart + 1, home - index))
+            octave = self.octave + direction * distance
+            high = self.bass_root == self.tonic
+            lift = not high if distance and answer_bass else high
+            bass_shift = int(lift and octave > 0) - int(high)
             energy = 0 if index == reprise else 1 if index == 0 else 3 if index in (reprise - 1, len(order) - 1) else 2
-            if (sections and abs(octave - sections[-1].octave) > 1) or (not energy and octave == 3):
-                octave = 2
             # Let the horns take the last bar of a repeated riff. Use the
             # next riff's first pitch as an occasional pickup into the change.
             trade = bool(part and (index == reprise - 1 or part == order[index - 1]))
@@ -621,7 +671,7 @@ class Song:
                 previous = next(note[0] for note in reversed(last_bar[:self.groove.tail]) if note)
                 passing = self.groove.tail == self.steps_per_bar - 1 and energy < 3
                 turn = walk_into(self.scale, chord, previous, target, passing)
-            sections.append(Section(motif, shift, octave, fill_step, pickup, energy, trade, turn))
+            sections.append(Section(motif, shift, octave, fill_step, pickup, energy, trade, turn, bass_shift))
         return sections
 
     def step(self):
@@ -668,7 +718,7 @@ class Song:
             trade = section.trade and self.position >= len(motif.lead) - self.steps_per_bar
             note = lead_root + self.scale[degree]
             if trade:
-                lower = section.octave == 2 and self.octave == 1
+                lower = section.octave == 0 or (section.octave == 2 and self.octave == 1)
                 note = self.tonic + (12 if lower else 24) + self.scale[degree]
             accent = 256 if beat <= 1 else 226 if pulse else 198
             peak = accent - max(0, note - 68) * 5
@@ -681,8 +731,8 @@ class Song:
                 degree = section.bass_turn
             span = self.step_length * spacing + (step_length - self.step_length if spacing % 2 else 0)
             duration = min(RATE, (span - wait) * 7 // 8) if quote else min(RATE * 3 // 2, span * self.bass_gate // 16)
-            transpose = 12 if quote and self.bass_root < 36 else 0
-            note = self.bass_root + self.scale[degree] + transpose
+            root = self.tonic if quote else self.bass_root + section.bass_shift * 12
+            note = root + self.scale[degree]
             bass_event = note, duration, 256 if not beat or quote else 195, wait if quote else 0
             if beat == 0 and energy and not intro and self.rng.randrange(100) < self.pad_chance:
                 chord = harmony(self.scale, degree)
@@ -736,19 +786,27 @@ def random_drone(rng, tables, tonic, scale, bpm, root, primary, bar_frames):
     return drone, intervals[:count], fade_bars * bar_frames
 
 
-def random_partials(rng, bass=False):
-    """Design a new harmonic spectrum without starting from a preset."""
-    focus = rng.randint(2, 5 if bass else 8)
-    brightness = rng.uniform(0.32, 1.0) * (0.72 if bass else 1)
+def random_partials(rng, style=None, bass=False):
+    """Shape the overtone balance around the way each note is played."""
+    focus = rng.randint(2 if bass or not style else 3, 5 if bass else 8)
+    brightness = rng.uniform(0.32, 1.0)
     rolloff = rng.uniform(0.35, 1.7)
     even = rng.random()
-    partials = [1.0 if bass else rng.uniform(0.72, 1.0)]
+    partials = [1.0 if bass else rng.uniform(0.55 if style else 0.72, 1.0)]
     for h in range(2, 9):
-        weight = 0.65 * rng.random() * (2 / h) ** rolloff
-        weight *= even if h % 2 == 0 else 1 - even
-        if h == focus:
-            weight += 0.8
-        partials.append(rng.choice((-1, 1)) * brightness * weight)
+        roll = rng.random()
+        if style == "snap":
+            weight = (0.18 + 0.27 * roll) * (2 / h) ** 2.6
+        elif style == "reed":
+            weight = (0.58 + 0.52 * roll) * (3 / h) ** rolloff if h % 2 else 0.08 * roll
+        elif style == "swell":
+            weight = (0.49 + 0.46 * roll) * (2 / h) ** (0.45 + 0.6 * even)
+        elif style == "ring":
+            weight = (0.7 + 0.45 * roll) if h == focus else 0.13 * roll
+        else:
+            weight = brightness * (0.65 * roll * (2 / h) ** rolloff *
+                                   (even if h % 2 == 0 else 1 - even) + (0.8 if h == focus else 0))
+        partials.append(rng.choice((-1, 1)) * weight * (0.82 if bass else 1))
     return partials
 
 
@@ -773,9 +831,10 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
     sine = tables["sine"]
     room = Room()
     song = Song(rng, bpm, tonic, scale, meter, step_length, previous, primary)
-    current = PreviousSong(scale_name, meter, song.motifs[0].shape, song.octave, primary, root, song.bass_shape)
-    lead = moving_pluck(rng, tables, current.lead, rng.randint(128, 1344), song.motifs[1].shape)
-    bass = moving_pluck(rng, tables, current.bass, rng.randint(160, 960))
+    current = PreviousSong(scale_name, meter, song.motifs[0].shape, song.octave, primary, root, song.bass_shape,
+                           song.lead_style, song.bass_style)
+    lead = moving_pluck(rng, tables, current.lead, song.lead_style, False, song.motifs[1].shape)
+    bass = moving_pluck(rng, tables, current.bass, song.bass_style, True)
     pad_a, pad_b = (Oscillator(tables[shape]) for shape in rng.sample(PAD_WAVES, 2))
     pad_octave = rng.choice((0, 12, 12, 24))
     drums = Drums(tables["sine"], rng, beat)
@@ -797,18 +856,20 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
     def generated():
         return voices == "generated" or (voices == "mixed" and sound.random() < 0.5)
 
-    def new_table(low=False):
-        return wavetable(sine, random_partials(sound, low))
+    def new_table(style=None, low=False):
+        return wavetable(sine, random_partials(sound, style, low))
 
     lead_name, bass_name, drone_name = f"{current.lead}/{song.motifs[1].shape}", current.bass, primary
     lead_tables = tables
     if generated():
         lead_name = "generated"
-        lead_tables = {current.lead: new_table(), song.motifs[1].shape: new_table()}
-        lead.edge = new_table()
+        reply = choose_other(sound, ARTICULATIONS, song.lead_style)
+        lead_tables = {current.lead: new_table(song.lead_style), song.motifs[1].shape: new_table(reply)}
+        lead.edge = new_table(choose_other(sound, ARTICULATIONS, song.lead_style))
     if generated():
         bass_name = "generated"
-        bass.table, bass.edge = new_table(True), new_table(True)
+        bass.table = new_table(song.bass_style, True)
+        bass.edge = new_table(choose_other(sound, ARTICULATIONS, song.bass_style), True)
     if generated():
         drone_name = "generated"
         body, shadow = new_table(), new_table()
@@ -817,7 +878,8 @@ def write_song(output, chunk, rng, tables, start, end, previous, fade_interval, 
     fade_divider = 0
     print(f"{start / RATE:.1f}s · {NOTE_NAMES[tonic % 12]} {scale_name}, {bpm} BPM, "
           f"{meter.numerator}/{meter.denominator}, {len(drone)} drone voices, "
-          f"{lead_name} lead, {bass_name} bass, {drone_name} drone, {len(song.motifs)} motifs")
+          f"{lead_name} lead ({song.lead_style}, MIDI {tonic + 12 * song.octave}), "
+          f"{bass_name} bass ({song.bass_style}, MIDI {song.bass_root}), {drone_name} drone, {len(song.motifs)} motifs")
 
     for frame in range(start, end):
         if frame == change_at:

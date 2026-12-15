@@ -12,6 +12,7 @@ const meters = new Set(), scales = new Set(), keys = new Set(), patterns = new S
 const families = vm.runInContext('family', synth);
 const spectra = new Set(), combinations = new Set();
 const hooks = new Set(), tempos = new Set(), registers = new Set(), counts = new Set();
+const styles = new Set(), bassRegisters = new Set(), spans = new Set();
 
 // Measure the written riff without depending on key, instrument or tempo.
 function attacks(bar) {
@@ -41,10 +42,21 @@ function checkHook(motif, n, scale) {
 }
 let scene;
 for (let i = 0; i < 500; i++) {
+  const previous = scene;
   scene = synth.randomScene(scene, 0);
   const { meter, stepsPerBar: n, scale, song } = scene;
   const { groove, motifs, octave } = song;
   const { lead, bass, drone, generated } = scene;
+  assert.notEqual(octave, previous?.song.octave);
+  assert.notEqual(lead.style, previous?.lead.style);
+  assert.notEqual(bass.style, previous?.bass.style);
+  assert.notEqual(lead.style, bass.style);
+  styles.add([lead.style, bass.style].join(','));
+  bassRegisters.add(bass.rootNote - scene.tonic);
+  for (const voice of [lead, bass]) {
+    assert(voice.attack > 0 && voice.sweep > 0 && voice.peak > 0);
+    assert(voice.sustain > 0 && voice.sustain < 1 && voice.gate > 0 && voice.gate <= 1);
+  }
   const bodies = [lead.shape, motifs[1].shape, bass.shape, drone[0].shape];
   assert.equal(new Set(bodies.map(name => families[name])).size, 4);
   assert(!bodies.slice(0, 2).includes(lead.edge));
@@ -106,6 +118,13 @@ for (let i = 0; i < 500; i++) {
     assert.equal(new Set(sections.map(s => s.motif)).size, motifs.length);
     assert.equal(sections[0].energy, 1);
     const breakdown = sections.findIndex(s => s.energy === 0);
+    assert.equal(sections[0].octave, octave);
+    assert.equal(sections.at(-1).octave, octave);
+    assert.equal(sections[0].bassShift, 0);
+    assert.equal(sections.at(-1).bassShift, 0);
+    const reach = Math.abs(sections[breakdown].octave - octave);
+    assert(reach === 1 || reach === 2);
+    spans.add([reach, sections.some(s => s.bassShift !== 0)].join(','));
     assert.equal(sections[breakdown].motif, motifs[0]);
     assert.equal(sections[breakdown - 1].energy, 3);
     assert(sections[breakdown - 1].trade);
@@ -124,6 +143,10 @@ for (let i = 0; i < 500; i++) {
         assert(section.energy < 3);
         assert.equal(Math.abs(bassTurn - next.bass[0].degree), 1);
       }
+      assert(Number.isInteger(section.octave) && section.octave >= 0 && section.octave <= 3);
+      const root = bass.rootNote + 12 * section.bassShift;
+      assert(root === scene.tonic - 12 || root === scene.tonic);
+      assert(root < lead.rootNote + 12 * section.octave);
       if (index) assert(Math.abs(section.octave - sections[index - 1].octave) <= 1);
       const count = visits.get(motif);
       assert.equal(Math.abs(section.answerShift), [0, 1, 2, 1][count % 4]);
@@ -145,11 +168,14 @@ assert.deepEqual([meters.size, scales.size, keys.size], [5, 17, 12]);
 assert(patterns.size > 450);
 assert(hooks.size > 400);
 assert(tempos.size > 150);
-assert.deepEqual([...registers].sort(), [1, 2, 3]);
+assert.deepEqual([...registers].sort(), [0, 1, 2, 3]);
+assert.deepEqual([...bassRegisters].sort(), [-12, 0]);
+assert.equal(styles.size, 12);
+assert.equal(spans.size, 4);
 assert.deepEqual([...counts].sort(), [3, 4, 5]);
 assert.equal(combinations.size, 8);
-assert(Object.values(synth.generatedVoices('presets')).every(part => part === null));
-const custom = synth.generatedVoices('generated');
+assert(Object.values(synth.randomScene(scene, 0, 'presets').generated).every(part => part === null));
+const custom = synth.randomScene(scene, 0, 'generated').generated;
 assert.equal(custom.lead.length, 3);
 assert.equal(custom.bass.length, 2);
 assert.equal(custom.drone.length, 2);

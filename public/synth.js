@@ -66,14 +66,6 @@ function chooseTone(random, pool, ...avoid) {
   return choose(random, pool.filter(shape => !excluded.includes(family[shape])));
 }
 
-function attackTone(random, ...avoid) {
-  return {
-    edge: chooseTone(random, waveformNames, ...avoid),
-    sweep: 0.05 + random() * 0.15,
-    depth: 0.25 + random() * 0.45
-  };
-}
-
 const wordBank = [
   { word: 'horizon', phonemes: ['h', 'schwa', 'r', 'eye', 'z', 'schwa', 'n'], stressedVowel: 3 },
   { word: 'interplay', phonemes: ['ih', 'n', 't', 'er', 'p', 'l', 'ay'] },
@@ -556,6 +548,24 @@ function randomMotif(random, start, scale, meter, n, bpm, groove, shape, rhythm)
   };
 }
 
+// Approach the returning theme in one-octave steps. Choose a fresh span on
+// each pass, but always start and end at home to keep the loop connected.
+function registerArc(random, octave, highBass, reprise, length) {
+  const direction = octave === 0 || (octave < 3 && random() < 0.5) ? 1 : -1;
+  const target = octave + 2 * direction;
+  const reach = target >= 0 && target <= 3 && random() < 0.58 ? 2 : 1;
+  const depart = 1 + Math.floor(random() * (reprise - reach + 1));
+  const home = reprise + reach + Math.floor(random() * (length - reprise - reach));
+  const answerBass = random() < 0.7;
+  return index => {
+    const distance = Math.max(0, Math.min(reach, index - depart + 1, home - index));
+    const register = octave + direction * distance;
+    const lift = distance && answerBass ? !highBass : highBass;
+    const bassShift = Number(lift && register > 0) - Number(highBass);
+    return { octave: register, bassShift };
+  };
+}
+
 function arrangeMotifs(motifs, octave, scale, groove, random = Math.random) {
   const [theme, ...remaining] = motifs;
   const middle = [];
@@ -567,16 +577,11 @@ function arrangeMotifs(motifs, octave, scale, groove, random = Math.random) {
   const reprise = 2 + Math.floor(random() * (middle.length - 1));
   middle.splice(reprise - 1, 0, theme);
   const order = [theme, ...middle, theme];
-  let previousOctave = octave;
+  const arc = registerArc(random, octave, groove.highBass, reprise, order.length);
   return order.map((motif, index) => {
-    const shift = octave === 1 ? 1 : octave === 3 ? -1 : random() < 0.5 ? -1 : 1;
     // Move the answer away and back over four statements of this particular riff.
     const distance = [0, 1, 2, 1][motif.returns++ % 4];
     const peak = index === reprise - 1 || index === order.length - 1;
-    let register = motif !== theme && random() < 0.44 ? octave + shift : octave;
-    if (Math.abs(register - previousOctave) > 1) register = 2;
-    if (index === reprise && register === 3) register = 2;
-    previousOctave = register;
     // The final bar depends on the *next* riff, which changes on each pass.
     const next = order[(index + 1) % order.length];
     const n = motif.length / motif.chords.length;
@@ -591,7 +596,7 @@ function arrangeMotifs(motifs, octave, scale, groove, random = Math.random) {
       motif, bassTurn,
       answerShift: groove.direction === 1 ? distance : -distance,
       energy: index === reprise ? 0 : index === 0 ? 1 : peak ? 3 : 2,
-      octave: register,
+      ...arc(index),
       // Pass the response to a horn before a break or on a repeated riff.
       trade: motif !== theme && (index === reprise - 1 || motif === order[index - 1]),
       fillStep: random() < 0.55 ? motif.length - 1 : -1,
@@ -651,26 +656,67 @@ function droneVoicing(layers, chord) {
 
 // Build new instruments directly from signed harmonic strengths. A prominent
 // partial and the even/odd balance give each spectrum its own character.
-function randomPartials(random, bass = false) {
-  const focus = 2 + Math.floor(random() * (bass ? 4 : 7));
-  const brightness = (0.32 + random() * 0.68) * (bass ? 0.72 : 1);
+function randomPartials(random, style, bass = false) {
+  const first = style && !bass ? 3 : 2;
+  const focus = first + Math.floor(random() * ((bass ? 6 : 9) - first));
+  const brightness = 0.32 + random() * 0.68;
   const rolloff = 0.35 + random() * 1.35;
   const even = random();
-  const partials = [bass ? 1 : 0.72 + random() * 0.28];
+  const base = style ? 0.55 : 0.72;
+  const partials = [bass ? 1 : base + random() * (1 - base)];
   for (let h = 2; h <= 8; ++h) {
-    let weight = 0.65 * random() * (2 / h) ** rolloff * (h % 2 ? 1 - even : even);
-    if (h === focus) weight += 0.8;
-    partials.push((random() < 0.5 ? 1 : -1) * brightness * weight);
+    const roll = random();
+    let weight;
+    if (style === 'snap') weight = (0.18 + 0.27 * roll) * (2 / h) ** 2.6;
+    else if (style === 'reed') weight = h % 2 ? (0.58 + 0.52 * roll) * (3 / h) ** rolloff : 0.08 * roll;
+    else if (style === 'swell') weight = (0.49 + 0.46 * roll) * (2 / h) ** (0.45 + 0.6 * even);
+    else if (style === 'ring') weight = h === focus ? 0.7 + 0.45 * roll : 0.13 * roll;
+    else {
+      // The drone blends freely across the harmonic series.
+      weight = brightness * (0.65 * roll * (2 / h) ** rolloff * (h % 2 ? 1 - even : even) + (h === focus ? 0.8 : 0));
+    }
+    partials.push((random() < 0.5 ? -1 : 1) * weight * (bass ? 0.82 : 1));
   }
   return partials;
 }
 
-function generatedVoices(mode, random = Math.random) {
+function chooseStyle(random, ...avoid) {
+  return choose(random, articulations.filter(style => !avoid.includes(style)));
+}
+
+function generatedVoices(mode, random = Math.random, leadStyle = chooseStyle(random), bassStyle = chooseStyle(random, leadStyle)) {
   const use = () => mode === 'generated' || (mode !== 'presets' && random() < 0.5);
+  function voice(style, bass, count) {
+    if (!use()) return null;
+    return Array.from({ length: count }, (_, i) => randomPartials(random, i ? chooseStyle(random, style) : style, bass));
+  }
   return {
-    lead: use() ? [randomPartials(random), randomPartials(random), randomPartials(random)] : null,
-    bass: use() ? [randomPartials(random, true), randomPartials(random, true)] : null,
+    lead: voice(leadStyle, false, 3),
+    bass: voice(bassStyle, true, 2),
     drone: use() ? [randomPartials(random), randomPartials(random)] : null
+  };
+}
+
+// Times in milliseconds. Short attacks can hit a little harder than held notes.
+const envelopes = {
+  snap:  { attack: [2, 6], sweep: [23, 62], depth: [0.50, 0.85], sustain: [0.15, 0.30], level: 1.14, cutoff: [7400, 1200] },
+  reed:  { attack: [8, 21], sweep: [70, 137], depth: [0.11, 0.34], sustain: [0.71, 0.86], level: 0.735, cutoff: [5900, 4200] },
+  swell: { attack: [42, 95], bassAttack: [18, 40], sweep: [105, 232], depth: [0.57, 0.86], sustain: [0.57, 0.75], level: 0.88, cutoff: [1100, 5200] },
+  ring:  { attack: [3, 11], sweep: [14, 34], depth: [0.25, 0.54], sustain: [0.32, 0.45], level: 0.97, cutoff: [8300, 3100] }
+};
+const articulations = Object.keys(envelopes);
+
+function articulation(random, style, bass) {
+  const range = ([low, high]) => low + random() * (high - low);
+  const envelope = envelopes[style];
+  const gate = style === 'snap' ? [bass ? 7 : 6, 11] : [bass ? 11 : 12, bass ? 16 : 17];
+  return {
+    style,
+    attack: range(bass && envelope.bassAttack ? envelope.bassAttack : envelope.attack) / 1000,
+    sweep: range(envelope.sweep) / 1000,
+    depth: range(envelope.depth), sustain: range(envelope.sustain),
+    cutoff: envelope.cutoff, peak: envelope.level / (bass ? 15 : 20),
+    gate: Math.floor(range(gate)) / 16
   };
 }
 
@@ -697,19 +743,18 @@ function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.ra
     const beats = index < 2 || random() < 0.35 ? rhythm : hookRhythm(random, meter, stepsPerBar, groove, bpm);
     return randomMotif(random, start, scale, meter, stepsPerBar, bpm, groove, shape, beats);
   });
-  const octave = choose(random, [1, 2, 3].filter(value => value !== previous?.song.octave));
+  const octave = choose(random, [0, 1, 1, 2, 2, 3].filter(value => value !== previous?.song.octave));
   const padShape = choose(random, padShapes);
-  const low = 29 + (tonic - 29) % 12;
-  const bassRoot = random() < 0.12 && low < tonic + 12 * (octave - 1) ? low + 12 : low;
+  groove.highBass = octave > 0 && random() < 0.5;
+  const leadStyle = chooseStyle(random, previous?.lead?.style);
+  const bassStyle = chooseStyle(random, leadStyle, previous?.bass.style);
+  const lead = { rootNote: tonic, shape: leadShape, edge: chooseTone(random, waveformNames, leadShape, answer),
+    ...articulation(random, leadStyle, false) };
+  const bass = { rootNote: groove.highBass ? tonic : tonic - 12, shape: bassShape,
+    edge: chooseTone(random, waveformNames, bassShape), ...articulation(random, bassStyle, true) };
   return {
     tonic, scale, bpm, leadShape, meter, stepsPerBar,
-    drone,
-    lead: { rootNote: tonic, shape: leadShape, ...attackTone(random, leadShape, answer),
-      peak: 0.05, attack: 0.004 + random() * 0.038,
-      gate: (7 + Math.floor(random() * 10)) / 16 },
-    bass: { rootNote: bassRoot,
-      shape: bassShape, ...attackTone(random, bassShape),
-      peak: 1 / 15, attack: 0.005 + random() * 0.025, gate: (9 + Math.floor(random() * 6)) / 16 },
+    drone, lead, bass,
     pad: { shapes: [padShape, choose(random, padShapes.filter(shape => shape !== padShape))], octave: choose(random, [0, 12, 12, 24]),
       chance: 0.20 + random() * 0.45 },
     echo: { time: choose(random, [0.5, 0.75, 1]), level: 0.075 + random() * 0.10 },
@@ -718,7 +763,7 @@ function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.ra
     swing: meter.denominator === 4 ? 0.05 + random() * 0.06 : 0,
     nextBeatAt,
     nextWordAt: nextBeatAt + 6 + random() * 14,
-    generated: generatedVoices(voiceMode, random)
+    generated: generatedVoices(voiceMode, random, lead.style, bass.style)
   };
 }
 
@@ -934,8 +979,10 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
   const custom = new Map();
   const space = createSpace(audio, mixOutput);
   const effects = createBarEffects(audio, mixOutput, space, random);
-  // Only the lead passes through this filter. Its upper harmonics fade
-  // faster than the fundamental, leaving a bright attack and a softer tail.
+  // Below C2, bring out two quiet octaves for small speakers. Cosines keep
+  // them audible even when a generated sine partial has the opposite sign.
+  const bassSupport = audio.createPeriodicWave(new Float32Array([0, 0, 4, 0, 3]), new Float32Array(5));
+  // The lead filter can open on a swell or soften after the attack.
   const leadColor = audio.createBiquadFilter();
   leadColor.type = 'lowpass';
   leadColor.Q.value = -5;
@@ -1191,32 +1238,37 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     const hz = frequency(midi);
     const bank = custom.get(voice) ?? timbres;
     // Phase-locked oscillators crossfade from an attack color to the sustained note.
-    function layer(name, start, end) {
+    function layer(timbre, start, end) {
       const osc = audio.createOscillator();
-      osc.setPeriodicWave(bank[name]);
+      osc.setPeriodicWave(timbre);
       osc.frequency.value = hz;
-      if (start === end) {
+      if (start === 1 && end === 1) {
         osc.connect(env);
       } else {
         const blend = audio.createGain();
         blend.gain.setValueAtTime(start, when);
-        blend.gain.linearRampToValueAtTime(end, when + voice.sweep);
+        if (end !== start) blend.gain.linearRampToValueAtTime(end, when + voice.sweep);
         osc.connect(blend);
         blend.connect(env);
       }
       osc.start(when);
       osc.stop(when + (end ? duration : Math.min(duration, voice.sweep)));
     }
-    layer(shape, 1 - (voice.depth ?? 0), 1);
-    if (voice.edge) layer(voice.edge, voice.depth, 0);
+    layer(bank[shape], 1 - (voice.depth ?? 0), 1);
+    if (voice.edge) layer(bank[voice.edge], voice.depth, 0);
+    if (midi < 36) {
+      const support = (36 - midi) * 7 / 256;
+      layer(bassSupport, support, support);
+    }
     env.gain.setValueAtTime(0, when);
     const peak = voice.peak * velocity;
-    env.gain.linearRampToValueAtTime(peak, when + Math.min(voice.attack, duration * 0.2));
-    env.gain.linearRampToValueAtTime(peak * 0.375, when + duration / 2);
+    const attack = Math.min(voice.attack, voice.style ? duration / 3 : duration * 0.2);
+    env.gain.linearRampToValueAtTime(peak, when + attack);
+    env.gain.linearRampToValueAtTime(peak * (voice.sustain ?? 0.375), when + duration / 2);
     env.gain.linearRampToValueAtTime(0, when + duration);
     if (send) {
-      leadColor.frequency.setValueAtTime(6200, when);
-      leadColor.frequency.exponentialRampToValueAtTime(2100, when + duration / 2);
+      leadColor.frequency.setValueAtTime(voice.cutoff[0], when);
+      leadColor.frequency.exponentialRampToValueAtTime(voice.cutoff[1], when + duration / 2);
       env.connect(leadColor);
     } else env.connect(voice.output ?? mixOutput);
   }
@@ -1262,7 +1314,8 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     const root = lead.rootNote + 12 * section.octave;
     if (leadNote && !quote) {
       const trade = section.trade && lastBar;
-      const hornRoot = scene.tonic + (section.octave === 2 && song.octave === 1 ? 12 : 24);
+      const lowHorn = section.octave === 0 || (section.octave === 2 && song.octave === 1);
+      const hornRoot = scene.tonic + (lowHorn ? 12 : 24);
       const note = (trade ? hornRoot : root) + scale.notes[leadDegree(section, song.step, scale.notes.length)];
       const accent = position <= 1 ? 1 : pulse ? 0.88 : 0.77;
       const velocity = accent - Math.max(0, note - 68) * 5 / 256;
@@ -1276,7 +1329,8 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     if (bassNote) {
       const turn = position === song.groove.tail && lastBar;
       const degree = turn ? section.bassTurn ?? bassNote.degree : bassNote.degree;
-      const note = bass.rootNote + scale.notes[degree] + (quote && bass.rootNote < 36 ? 12 : 0);
+      const bassRoot = quote ? scene.tonic : bass.rootNote + 12 * section.bassShift;
+      const note = bassRoot + scale.notes[degree];
       const bassWait = quote ? wait : 0;
       const duration = Math.min(quote ? 1 : 1.5, (span(bassNote.spacing) - bassWait) * (quote ? 0.875 : bass.gate));
       pluck(note, when + bassWait, duration, bass, quote || position === 0 ? 1 : 0.76, false);

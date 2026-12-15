@@ -75,15 +75,21 @@ function snapshot({ scene, firstRoll, landscape }) {
   return JSON.stringify({ score, delay: (nextWordAt - nextBeatAt).toFixed(6), firstRoll, landscape });
 }
 
-// A round trip alone would miss a composer change that silently rewrites old bookmarks.
-// Pin a v1 automatic change with a previous song and a delayed vocal entrance.
-const fixture = openTab('#song=1.m1.8910febb.77446852.7251d13.86ff9f81.07310012');
+// A v1 link carries no articulation exclusions. Its seeds still load in the current composer.
+const earlier = openTab('#song=1.m1.8910febb.77446852.7251d13.86ff9f81.07310012');
+assert.equal(earlier.history.fromURL().scoreSeed, 0x8910febb);
+assert.equal(earlier.tracks[0].landscape.seed >>> 0, 0x86ff9f81);
+earlier.player.randomize();
+assert.match(earlier.location.hash, /^#song=2\./);
+
+// Pin an automatic change with a low lead, two previous articulations and a delayed vocal entrance.
+const fixture = openTab('#song=2.m1.8910febb.77446852.7251d1003.86ff9f81.07310012');
 const { scene, landscape, firstRoll } = fixture.tracks[0];
 const canonical = JSON.stringify({ scene, landscape, firstRoll },
   (key, value) => typeof value === 'number' ? Number(value.toFixed(8)) : value);
 assert.equal(createHash('sha256').update(canonical).digest('hex'),
-  '76c81f871ced3ed9033ca57a307c10b4c8b2bfab6863b7b78ccf169826e31285');
-assert.equal(fixture.finishSong(), 840);
+  '5faa6bd28825f95fada525226ca8d2dd6d8c00742d3fc8847682b72e750275d7');
+assert.equal(fixture.finishSong(), 641);
 
 const storage = new Map();
 const tab = openTab('', storage);
@@ -93,7 +99,7 @@ assert.equal(tracks.length, 1);
 const original = snapshot(tracks[0]);
 const first = tracks[0].scene;
 const firstHash = location.hash;
-assert.match(firstHash, /^#song=1\.g0\./);
+assert.match(firstHash, /^#song=2\.g0\./);
 const fresh = openTab(firstHash, null, 985, 'presets'); // Storage disabled, conflicting default.
 assert.equal(snapshot(fresh.tracks[0]), original);
 assert.equal(fresh.location.hash, firstHash);
@@ -106,7 +112,9 @@ assert.equal(tab.finishSong(), fresh.finishSong());
 assert.equal(tracks.length, 2);
 assert.equal(tracks[1].manual, false);
 const secondHash = location.hash;
-assert.match(secondHash, /^#song=1\.g1\./);
+assert.match(secondHash, /^#song=2\.g1\./);
+assert.notEqual(tracks[1].scene.lead.style, first.lead.style);
+assert.notEqual(tracks[1].scene.bass.style, first.bass.style);
 const second = snapshot(tracks[1]);
 assert.equal(snapshot(openTab(secondHash, null, 991, 'mixed').tracks[0]), second);
 assert.notEqual(secondHash, fresh.location.hash); // Each listener gets their own next song.
@@ -152,9 +160,10 @@ assert.equal(restored.previous(), undefined);
 
 const code = secondHash.slice('#song='.length);
 assert.equal(app.encodeSong(app.decodeSong(code)), code);
-for (const bad of [null, '', code.slice(1), '2' + code.slice(1), code + 'x', code.slice(0, -8) + 'zzzzzzzz',
-  code.replace(/\.[0-9a-z]{7}\./, '.zzzzzzz.'), '0'.repeat(5000)]) {
+for (const bad of [null, '', code.slice(1), '3' + code.slice(1), code + 'x', code.slice(0, -8) + 'zzzzzzzz',
+  ...['zzzzzzz00', '0000001', '000000114', '000000401'].map(avoid =>
+    code.replace(/\.[0-9a-z]{9}\./, '.' + avoid + '.')), '0'.repeat(5000)]) {
   assert.equal(app.decodeSong(bad), undefined);
 }
-assert.match(openTab('#song=malformed').location.hash, /^#song=1\./);
+assert.match(openTab('#song=malformed').location.hash, /^#song=2\./);
 console.log('Share links, fresh tabs, timing, automatic changes, paused navigation, reload and 20-track limit passed.');

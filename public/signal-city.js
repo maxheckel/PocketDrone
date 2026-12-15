@@ -582,7 +582,7 @@ function createSignalCity(waterLevel) {
       ctx.drawImage(shore, shore.width - shoreX, horizon - 5);
     }
     if (terrain.surf) drawCoastalSurf(ctx, coast.land, width, horizon, time, nearCameraX, weather.chop, palette);
-    view.shoreEvents(ctx, width, horizon, time, nearCameraX, coast, weather.chop);
+    view.shoreEvents(ctx, width, horizon, time, nearCameraX, coast, weather.chop, scrollSpeed);
     drawFishJump(ctx, width, height, horizon, time, scrollSpeed, fishJumps.current(time), palette);
     if (wordReflection) drawWordReflection(ctx, wordReflection, horizon, time, bass, weather.chop);
     atmosphere.drawAir(ctx, time, bass, scrollSpeed, weather.intensity);

@@ -134,26 +134,29 @@ struct Motif {
 
 struct Section {
   uint8_t motif, octave, fillDegree, energy, bassTurn;
-  int8_t fillStep, answerShift;
+  int8_t fillStep, answerShift, bassShift;
   bool trade;
   int leadDegree(int step) const;
 };
 
 Motif motifs[maxMotifs];
 Section sections[maxSections];
-uint8_t motifCount, leadOctave, sectionCount, sectionIndex, sectionStep;
+uint8_t motifCount, sectionCount, sectionIndex, sectionStep;
+int leadOctave = -1;
+bool highBass;
 
 float hz(int midi) { return 440 * exp2f((midi - 69) / 12.0f); }
 
 struct MelodyVoice {
   Osc osc;
   int rootNote;
-  uint16_t peak;
-  uint32_t duration, remaining, attackLength, sweep;
-  uint8_t edge, depth;
+  uint16_t peak, midpoint, level = 256;
+  uint32_t duration, remaining, attackLength, attack, sweep;
+  uint8_t edge, depth, sustain = 0, support, cutoffStart, cutoffEnd;
   int gate, tone;
 
   void reset(int root, uint8_t shape);
+  void articulate(int style, bool low);
   void playNote(int degree, int octave, uint32_t samples, uint16_t notePeak = 256, uint32_t wait = 0);
   int sample(bool mellow = false);
 };
@@ -463,13 +466,19 @@ void arrangeSong() {
   ++sectionCount;
   order[sectionCount++] = 0;
 
+  // Climb or descend to the reprise one octave per phrase, then return home.
+  const int direction = leadOctave == 0 || (leadOctave < 3 && random(2)) ? 1 : -1;
+  const int destination = leadOctave + 2 * direction;
+  const int reach = destination >= 0 && destination <= 3 && random(100) < 58 ? 2 : 1;
+  const int depart = random(1, reprise - reach + 2);
+  const int home = random(reprise + reach, sectionCount);
+  const bool answerBass = random(100) < 70;
   for (int i = 0; i < sectionCount; ++i) {
     const int motif = order[i];
-    int octave = leadOctave;
-    if (motif && random(100) < 44) {
-      octave += leadOctave == 1 ? 1 : leadOctave == 3 ? -1 : random(2) ? 1 : -1;
-    }
-    if ((i && abs(octave - sections[i - 1].octave) > 1) || (i == reprise && octave == 3)) octave = 2;
+    const int travel = max(0, min(reach, min(i - depart + 1, home - i)));
+    const int octave = leadOctave + direction * travel;
+    const bool lift = travel && answerBass ? !highBass : highBass;
+    const int8_t bassShift = int(lift && octave > 0) - int(highBass);
     const auto &next = motifs[order[(i + 1) % sectionCount]];
     const uint8_t pickup = next.lead[next.lead[0].spacing ? 0 : 1].degree;
     const int fill = random(100) < 55 ? motifs[motif].length - 1 : -1;
@@ -492,7 +501,7 @@ void arrangeSong() {
       while (prior > last && !riff.bass[prior].spacing) --prior;
       turn = chord.walkInto(riff.bass[prior].degree, target, groove.tail == stepsPerBar - 1 && !peak);
     }
-    sections[i] = {uint8_t(motif), uint8_t(octave), pickup, energy, turn, int8_t(fill), shift, trade};
+    sections[i] = {uint8_t(motif), uint8_t(octave), pickup, energy, turn, int8_t(fill), shift, bassShift, trade};
   }
 }
 
@@ -522,7 +531,14 @@ void randomizeSong() {
     motifs[i].shape = i == 1 || random(100) < 40 ? answer : theme;
     starts[pick] = starts[--startsLeft];
   }
-  leadOctave = 1 + chooseOther(3, leadOctave - 1);
+  // Favor the two middle registers without repeating the last opening.
+  uint8_t octaves[6];
+  int count = 0;
+  for (int octave : {0, 1, 1, 2, 2, 3}) {
+    if (octave != leadOctave) octaves[count++] = octave;
+  }
+  leadOctave = octaves[random(count)];
+  highBass = leadOctave > 0 && random(2);
   sectionStep = sectionIndex = 0;
   arrangeSong();
 }
@@ -534,9 +550,40 @@ void MelodyVoice::reset(int root, uint8_t shape) {
   tone = 0;
 }
 
+void MelodyVoice::articulate(int style, bool low) {
+  using namespace pocket_sound;
+  // Times in milliseconds, levels and one-pole filter coefficients in 256ths.
+  struct Shape {
+    uint8_t attackMin, attackMax, sweepMin, sweepMax, mixMin, mixMax;
+    uint8_t sustainMin, sustainMax, start, end;
+    uint16_t level;
+  };
+  constexpr Shape shapes[] = {
+    { 2,  6,  23,  62, 128, 217,  38,  76, 210,  38, 292},  // snap
+    { 8, 21,  70, 137,  28,  86, 182, 220, 185, 142, 188},  // sustained reed
+    {42, 95, 105, 232, 145, 221, 147, 193,  34, 168, 225},  // swell
+    { 3, 11,  14,  34,  64, 139,  81, 114, 234,  95, 248}   // ringing overtone
+  };
+  static_assert(sizeof(shapes) / sizeof(shapes[0]) == styleCount);
+  const auto &s = shapes[style];
+  const int ms = low && style == Bloom ? random(18, 41) : random(s.attackMin, s.attackMax + 1);
+  attackLength = ms * rate / 1000;
+  sweep = random(s.sweepMin, s.sweepMax + 1) * rate / 1000;
+  depth = random(s.mixMin, s.mixMax + 1);
+  sustain = random(s.sustainMin, s.sustainMax + 1);
+  cutoffStart = s.start;
+  cutoffEnd = s.end;
+  level = s.level;
+  gate = style == Snap ? random(low ? 7 : 6, 11) : random(low ? 11 : 12, low ? 16 : 17);
+}
+
 void MelodyVoice::playNote(int degree, int octave, uint32_t samples, uint16_t notePeak, uint32_t wait) {
-  osc.tune(hz(rootNote + 12 * octave + scale->notes[degree]));
-  peak = notePeak;
+  const int note = rootNote + 12 * octave + scale->notes[degree];
+  osc.tune(hz(note));
+  support = max(0, 36 - note);
+  attack = min(attackLength, max(uint32_t(1), samples / 3));
+  peak = notePeak * level / 256;
+  midpoint = peak * sustain / 256;
   duration = samples;
   remaining = samples + wait;
   tone = 0;
@@ -549,8 +596,14 @@ int MelodyVoice::sample(bool mellow) {
     return 0;
   }
   const uint32_t age = duration - remaining;
-  const int attack = int(min(attackLength, age) * peak / attackLength);
   const int decay = int(remaining * 256 / duration);
+  int gain = peak;
+  if (age < attack) gain = age * peak / attack;
+  else if (sustain) {
+    const uint32_t half = duration / 2;
+    gain = age < half ? peak - (peak - midpoint) * (age - attack) / (half - attack)
+                      : midpoint * remaining / (duration - half);
+  }
   --remaining;
   int value = osc.sample();
   if (age < sweep) {
@@ -558,12 +611,20 @@ int MelodyVoice::sample(bool mellow) {
     const int transient = pocket_sound::waves[edge][osc.phase >> 22];
     value += (transient - value) * mix / 256;
   }
+  if (support) {
+    // Reinforce very low bass with two quiet octaves in quadrature.
+    const auto &sine = pocket_sound::waves[pocket_sound::Sine];
+    const int second = sine[((osc.phase >> 21) + 256) & 1023];
+    const int fourth = sine[((osc.phase >> 20) + 256) & 1023];
+    value += (4 * second + 3 * fourth) * support / 256;
+  }
   if (mellow) {
-    // Close a one-pole low-pass over the first half of the pluck.
-    tone += (value - tone) * (60 + max(0, decay - 128)) / 256;
+    const int color = cutoffEnd + (cutoffStart - cutoffEnd) * max(0, decay - 128) / 128;
+    tone += (value - tone) * color / 256;
     value = tone;
   }
-  return value * attack / 256 * decay / 256 * (128 + decay / 2) / 256;
+  value = value * gain / 256;
+  return sustain ? value : value * decay / 256 * (128 + decay / 2) / 256;
 }
 
 // Keep common tones and move the other layers to the nearest free chord notes.
@@ -692,7 +753,7 @@ void playSongStep(bool allowLyrics) {
   if (leadNote.spacing && !quote) {
     const int degree = section.leadDegree(sectionStep);
     const bool trade = section.trade && lastBar;
-    const int hornOctave = octave == 2 && leadOctave == 1 ? 1 : 2;
+    const int hornOctave = octave == 0 || (octave == 2 && leadOctave == 1) ? 1 : 2;
     const int note = tonic + (trade ? hornOctave : octave) * 12 + scale->notes[degree];
     const int peak = (position <= 1 ? 256 : pulse ? 226 : 198) - max(0, note - 68) * 5;
     const int gate = (lead.gate + (leadNote.spacing > 1 ? 17 : 12)) / 2;
@@ -709,7 +770,7 @@ void playSongStep(bool allowLyrics) {
     const uint32_t length = span(bassNote.spacing);
     const uint32_t duration = quote ? min(uint32_t(rate), (length - wait) * 7 / 8)
                                     : min(uint32_t(rate * 3 / 2), length * bass.gate / 16);
-    bass.playNote(bassNote.degree, quote && bass.rootNote < 36 ? 1 : 0, duration,
+    bass.playNote(bassNote.degree, quote ? int(!highBass) : section.bassShift, duration,
                   !position || quote ? 256 : 195, quote ? wait : 0);
   }
 
@@ -778,20 +839,27 @@ void randomizeVoices() {
   const int theme = motifs[0].shape, answer = motifs[1].shape;
   static int previousBass = -1;
   const int low = chooseTone(true, previousBass, theme, answer, droneTones[0].shape);
+  static int leadStyle = -1, bassStyle = -1;
+  leadStyle = chooseOther(styleCount, leadStyle);
+  int choices[styleCount], count = 0;
+  for (int style = 0; style < styleCount; ++style) {
+    if (style != leadStyle && style != bassStyle) choices[count++] = style;
+  }
+  bassStyle = choices[random(count)];
   const bool customLead = random(100) < generatedVoicePercent;
   const bool customBass = random(100) < generatedVoicePercent;
   const bool customDrone = random(100) < generatedVoicePercent;
   if (customLead) {
-    generateWave(CustomLead);
-    generateWave(CustomAnswer);
-    generateWave(CustomLeadEdge);
+    generateWave(CustomLead, leadStyle);
+    generateWave(CustomAnswer, chooseOther(styleCount, leadStyle));
+    generateWave(CustomLeadEdge, chooseOther(styleCount, leadStyle));
     for (int i = 0; i < motifCount; ++i) {
       motifs[i].shape = motifs[i].shape == theme ? CustomLead : CustomAnswer;
     }
   }
   if (customBass) {
-    generateWave(CustomBass, true);
-    generateWave(CustomBassEdge, true);
+    generateWave(CustomBass, bassStyle, true);
+    generateWave(CustomBassEdge, chooseOther(styleCount, bassStyle), true);
   }
   if (customDrone) {
     generateWave(CustomDrone);
@@ -803,19 +871,11 @@ void randomizeVoices() {
   }
   lead.reset(tonic, motifs[0].shape);
   lead.edge = customLead ? CustomLeadEdge : chooseTone(false, theme, answer);
-  lead.attackLength = random(128, 1345);
-  lead.gate = random(7, 17);
-  const int lowRoot = 29 + (tonic - 29) % 12;
-  const bool lift = random(100) < 12 && lowRoot + 12 < tonic + 12 * leadOctave;
-  bass.reset(lowRoot + (lift ? 12 : 0), customBass ? int(CustomBass) : low);
-  previousBass = bass.osc.shape;
+  lead.articulate(leadStyle, false);
+  bass.reset(highBass ? tonic : tonic - 12, customBass ? int(CustomBass) : low);
+  previousBass = low;
   bass.edge = customBass ? CustomBassEdge : chooseTone(false, low);
-  bass.attackLength = random(160, 961);
-  bass.gate = random(9, 15);
-  for (auto *voice : {&lead, &bass}) {
-    voice->sweep = random(1600, 6401);
-    voice->depth = random(64, 181);
-  }
+  bass.articulate(bassStyle, true);
 }
 
 void newScene() {

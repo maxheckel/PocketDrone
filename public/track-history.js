@@ -1,9 +1,9 @@
-// Version 1 keeps two independent random streams. The first writes the score
+// Each version keeps two independent random streams. The first writes the score
 // and chooses its length. The second plays it, including lyrics and later passes.
 // The order of the synth and scenery option lists is part of this format.
 const songVoices = { m: 'mixed', p: 'presets', g: 'generated' };
 
-function encodeSong({ scoreSeed, performanceSeed, voiceMode, automatic, previous, landscape }) {
+function encodeSong({ version, scoreSeed, performanceSeed, voiceMode, automatic, previous, landscape }) {
   const hex = seed => (seed >>> 0).toString(16).padStart(8, '0');
   const digits = values => values.map(value => value.toString(36)).join('');
   const mode = Object.keys(songVoices).find(key => songVoices[key] === voiceMode) ?? 'm';
@@ -12,30 +12,34 @@ function encodeSong({ scoreSeed, performanceSeed, voiceMode, automatic, previous
   const avoid = previous ? digits([
     scaleOptions.indexOf(previous.scale), timeSignatures.indexOf(previous.meter),
     waveformNames.indexOf(previous.leadShape), waveformNames.indexOf(previous.bass.shape),
-    waveformNames.indexOf(previous.drone[0].shape), previous.drone[0].interval / 12, previous.song.octave
+    waveformNames.indexOf(previous.drone[0].shape), previous.drone[0].interval / 12, previous.song.octave,
+    ...(version === 1 ? [] : [articulations.indexOf(previous.lead.style), articulations.indexOf(previous.bass.style)])
   ]) : '-';
   const view = digits([
     cityPalettes.indexOf(landscape.palette), landscape.terrainIndex, landscape.weatherIndex,
     landscape.sunSlot, landscape.sunHeightSlot, Number(landscape.scrollDirection > 0),
     Number(landscape.night), landscape.waterSlot
   ]);
-  return ['1', mode + Number(automatic), hex(scoreSeed), hex(performanceSeed), avoid, hex(landscape.seed), view].join('.');
+  return [version, mode + Number(automatic), hex(scoreSeed), hex(performanceSeed), avoid, hex(landscape.seed), view].join('.');
 }
 
 function decodeSong(code) {
-  if (typeof code !== 'string' || code.length > 48) return;
-  const match = /^1\.([mpg])([01])\.([0-9a-f]{8})\.([0-9a-f]{8})\.(-|[0-9a-z]{7})\.([0-9a-f]{8})\.([0-9a-z]{8})$/.exec(code);
+  if (typeof code !== 'string' || code.length > 50) return;
+  const match = /^([12])\.([mpg])([01])\.([0-9a-f]{8})\.([0-9a-f]{8})\.(-|[0-9a-z]{7}(?:[0-3]{2})?)\.([0-9a-f]{8})\.([0-9a-z]{8})$/.exec(code);
   if (!match) return;
-  const [, mode, automatic, score, performance, avoid, seed, view] = match;
+  const [, version, mode, automatic, score, performance, avoid, seed, view] = match;
   const digits = text => Array.from(text, char => parseInt(char, 36));
   let previous;
   if (avoid !== '-') {
-    const [scale, meter, lead, bass, drone, register, octave] = digits(avoid);
+    // Older links still load their seeds and scenery into the current composer.
+    if (avoid.length !== (version === '1' ? 7 : 9)) return;
+    const [scale, meter, lead, bass, drone, register, octave, leadStyle, bassStyle] = digits(avoid);
     if (!scaleOptions[scale] || !timeSignatures[meter] || !waveformNames[lead] || !waveformNames[bass] ||
-        !waveformNames[drone] || register > 2 || octave < 1 || octave > 3) return;
+        !waveformNames[drone] || register > 2 || (version === '1' && octave === 0) || octave > 3) return;
     previous = {
       scale: scaleOptions[scale], meter: timeSignatures[meter], leadShape: waveformNames[lead],
-      bass: { shape: waveformNames[bass] }, drone: [{ shape: waveformNames[drone], interval: register * 12 }],
+      lead: { style: articulations[leadStyle] }, bass: { shape: waveformNames[bass], style: articulations[bassStyle] },
+      drone: [{ shape: waveformNames[drone], interval: register * 12 }],
       song: { octave }
     };
   }
@@ -45,7 +49,7 @@ function decodeSong(code) {
       sunSlot > 2 || sunHeightSlot > 2 || direction > 1 || night > 1 ||
       (palette.daylight && (night || weatherIndex))) return;
   return {
-    scoreSeed: parseInt(score, 16), performanceSeed: parseInt(performance, 16),
+    version: Number(version), scoreSeed: parseInt(score, 16), performanceSeed: parseInt(performance, 16),
     voiceMode: songVoices[mode], automatic: automatic === '1', previous,
     landscape: {
       palette, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, scrollDirection: direction ? 1 : -1,
@@ -99,7 +103,7 @@ function createTrackHistory() {
       const [scoreSeed, performanceSeed] = globalThis.crypto?.getRandomValues
         ? crypto.getRandomValues(new Uint32Array(2))
         : Array.from({ length: 2 }, () => Math.floor(Math.random() * 2 ** 32));
-      return { scoreSeed, performanceSeed, previous, voiceMode, automatic };
+      return { version: 2, scoreSeed, performanceSeed, previous, voiceMode, automatic };
     },
     changedLink() {
       if (location.hash === prefix + tracks.at(-1)) return;

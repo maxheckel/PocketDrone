@@ -55,16 +55,27 @@ inline void buildWave(int shape, const float *partials) {
   }
 }
 
-inline void generateWave(int shape, bool bass = false) {
-  const int focus = random(2, bass ? 6 : 9);
-  const float brightness = random(320, 1001) * (bass ? 0.00072f : 0.001f);
+enum Articulation : uint8_t { Snap, Sustained, Bloom, Ring, styleCount };
+
+// Generate the spectrum at song change. Only table lookups are needed during playback.
+inline void generateWave(int shape, int style = -1, bool bass = false) {
+  const int focus = random(bass || style < 0 ? 2 : 3, bass ? 6 : 9);
+  const float brightness = random(320, 1001) * 0.001f;
   const float rolloff = random(350, 1701) * 0.001f;
   const float even = random(1001) * 0.001f;
-  float partials[8] = {bass ? 1.0f : random(720, 1001) * 0.001f};
+  float partials[8] = {bass ? 1.0f : random(style < 0 ? 720 : 550, 1001) * 0.001f};
   for (int h = 2; h <= 8; ++h) {
-    float weight = random(651) * 0.001f * powf(2.0f / h, rolloff) * (h % 2 ? 1 - even : even);
-    if (h == focus) weight += 0.8f;
-    partials[h - 1] = (random(2) ? brightness : -brightness) * weight;
+    const float roll = random(1001) * 0.001f;
+    float weight;
+    if (style == Snap) weight = (0.18f + 0.27f * roll) * powf(2.0f / h, 2.6f);
+    else if (style == Sustained) weight = h % 2 ? (0.58f + 0.52f * roll) * powf(3.0f / h, rolloff) : 0.08f * roll;
+    else if (style == Bloom) weight = (0.49f + 0.46f * roll) * powf(2.0f / h, 0.45f + 0.6f * even);
+    else if (style == Ring) weight = h == focus ? 0.7f + 0.45f * roll : 0.13f * roll;
+    else {
+      weight = 0.65f * roll * powf(2.0f / h, rolloff) * (h % 2 ? 1 - even : even);
+      weight = brightness * (weight + (h == focus ? 0.8f : 0.0f));
+    }
+    partials[h - 1] = (random(2) ? weight : -weight) * (bass ? 0.82f : 1.0f);
   }
   buildWave(shape, partials);
 }
