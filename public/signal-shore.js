@@ -1,3 +1,28 @@
+// Pick clothes and a gait once, while the path is built. A scrolling
+// island gets its own residents even when another island is still in view.
+const coatColors = ['#ed8858', '#f3d37b', '#b7dfcd', '#6faaaa', '#7783b7', '#be6782', '#f1e6dc', '#44567a'];
+
+function walkingGroup(random, length = Infinity) {
+  const wardrobe = coatColors.map((_, i) => i);
+  const roll = random();
+  const count = roll < 0.53 ? 1 : roll < 0.90 || length < 31 ? 2 : 3;
+  const spacing = length < 25 ? 6 : 6 + Math.floor(random() * 4);
+  const half = Math.round((count - 1) * spacing / 2);
+  const people = Array.from({ length: count }, (_, i) => ({
+    offset: i * spacing - half,
+    height: 7 + Math.floor(random() * 3),
+    coat: wardrobe.splice(Math.floor(random() * wardrobe.length), 1)[0],
+    longCoat: random() < 0.3,
+    face: Math.floor(random() * 4),
+    hair: Math.floor(random() * 4),
+    hat: random() < 0.28,
+    accessory: random(),
+    cadence: 1.35 + random() * 0.65,
+    phase: random() * Math.PI * 2
+  }));
+  return { people, half, phase: random() * Math.PI * 2, pace: 2.5 + random() * 2.1 };
+}
+
 // Pick a continuous stretch of foreground when the terrain tile is built.
 // This keeps the same island walk even when only its edge is visible.
 function islandFootpath(land, width, seed, index) {
@@ -13,10 +38,11 @@ function islandFootpath(land, width, seed, index) {
     }
   }
   if (longest < 19) return;
+  const group = walkingGroup(random, longest);
   return {
     center: start + (longest - 1) / 2,
-    range: Math.min(32, Math.floor((longest - 1) / 2) - 5),
-    phase: random() * Math.PI * 2
+    range: Math.min(32, Math.floor((longest - 1) / 2) - group.half - 3),
+    group
   };
 }
 
@@ -27,14 +53,20 @@ function createShoreEvents(seed, palette, windDirection) {
   const deep = interpolateColor(palette.water, palette.ink, 0.65);
   const hull = interpolateColor(palette.ink, '#382a35', 0.38);
   const sail = interpolateColor(palette.light, '#fff0d6', 0.57);
-  const shirt = interpolateColor(palette.neon, '#ffa342', 0.52);
+  const pennant = interpolateColor(palette.neon, '#ffa342', 0.52);
   const glow = interpolateColor(palette.light, '#fff88c', 0.68);
   const random = cityRandom(seed ^ 0x43ca1bd7);
   const walkers = random() < 0.38;
   const bugs = random() < 0.25;
-  const pair = random() < 0.37;
-  const phase = random() * Math.PI * 2;
-  const pace = 2.7 + random() * 1.5;
+  const residentSeed = random() * 2 ** 32;
+  const bugPhase = random() * Math.PI * 2;
+  const residents = walkers && walkingGroup(cityRandom(residentSeed ^ 0x4eb987c1));
+  const coats = coatColors.map(color => {
+    const cloth = interpolateColor(color, palette.neon, 0.24);
+    return { cloth, shade: interpolateColor(cloth, palette.ink, 0.32), reflection: cloth + '91' };
+  });
+  const faces = ['#86503c', '#bd7650', '#df9c65', '#ffd3a0'].map(color => interpolateColor(color, palette.light, 0.16));
+  const hair = [hull, palette.ink, interpolateColor('#ad6544', palette.ink, 0.26), interpolateColor('#dbc497', palette.light, 0.2)];
   let boat, gust;
 
   function weatherEvent(index) {
@@ -48,25 +80,52 @@ function createShoreEvents(seed, palette, windDirection) {
     };
   }
 
-  function walk(ctx, width, y, time, center, range, angle) {
-    const position = center + range * Math.sin(angle + time * pace / range);
-    for (let i = 0; i < (pair ? 2 : 1); i++) {
-      const x = Math.round(position) + (pair ? i * 6 - 3 : 0);
-      if (x < -1 || x > width) continue;
-      const stride = Math.sin(time * 5.7 + i * 1.9);
+  function walk(ctx, width, y, time, center, range, group) {
+    const angle = group.phase + time * group.pace / range;
+    const distance = range * Math.sin(angle);
+    const facing = Math.cos(angle) < 0 ? -1 : 1;
+    for (const person of group.people) {
+      const x = Math.round(center + distance) + person.offset;
+      if (x < -3 || x > width + 2) continue;
+      // Step with the distance traveled, so feet slow down at turns.
+      const stride = Math.sin(distance * person.cadence + person.phase);
       const spread = Math.abs(stride) > 0.52 ? 1 : 0;
-      const top = y - (width < 200 ? 7 : 8) + (i && spread);
-      ctx.fillStyle = hull;
-      ctx.fillRect(x - 1, top, 2, 2);
-      ctx.fillRect(x - spread, y - 3, 1, 3);
-      ctx.fillRect(x + spread, y - 3, 1, 3);
-      ctx.fillStyle = i ? palette.light : shirt;
-      ctx.fillRect(x - 1, top + 2, 2, y - 4 - top);
-      if (spread) ctx.fillRect(x + Math.sign(stride), top + 3, 1, 1);
-      ctx.fillStyle = palette.light;
-      ctx.fillRect(x - 1, y + 2, 2, 1);
-      ctx.fillStyle = (i ? palette.light : shirt) + '74';
-      ctx.fillRect(x, y + 4, 2, 1);
+      const top = y - person.height + (width < 200 ? 1 : 0);
+      const back = x - facing;
+      const left = Math.min(x, back);
+      const coat = coats[person.coat];
+      ctx.fillStyle = palette.ink;
+      ctx.fillRect(x, y - 3, 1, 2);
+      ctx.fillRect(x - spread, y - 1, 1, 1);
+      if (spread) ctx.fillRect(x + spread, y - 2, 1, 2);
+      ctx.fillStyle = coat.cloth;
+      ctx.fillRect(left, top + 2, 2, y - top - (person.longCoat ? 4 : 5));
+      if (person.longCoat) ctx.fillRect(x - 1, y - 3, 3, 1);
+      ctx.fillStyle = coat.shade;
+      ctx.fillRect(back + Math.round(stride), top + 3, 1, 2);
+      ctx.fillStyle = hair[person.hair];
+      ctx.fillRect(left, top, 2, 2);
+      ctx.fillStyle = faces[person.face];
+      ctx.fillRect(x, top + 1, 1, 1);
+      if (person.hat) {
+        ctx.fillStyle = coat.shade;
+        ctx.fillRect(left, top - 1, 2, 1);
+        ctx.fillRect(Math.min(back, x + facing), top, 3, 1);
+      }
+      if (person.accessory < 0.22) {
+        ctx.fillStyle = hull; // backpack
+        ctx.fillRect(back - facing, top + 2, 1, 2);
+      } else if (person.accessory < 0.41) {
+        ctx.fillStyle = palette.light; // scarf
+        ctx.fillRect(left, top + 2, 2, 1);
+        ctx.fillRect(back - facing, top + 3, 1, 1);
+      } else if (person.accessory < 0.61) {
+        ctx.fillStyle = hair[person.hair];
+        ctx.fillRect(back, top + 1, 1, 3);
+      }
+      ctx.fillStyle = coat.reflection;
+      ctx.fillRect(left, y + 2, 2, 1);
+      ctx.fillRect(left + Math.round(Math.sin(time * 3 + x)), y + 4, person.longCoat ? 2 : 1, 1);
     }
   }
 
@@ -180,7 +239,7 @@ function createShoreEvents(seed, palette, windDirection) {
         if (reach >= 2) row(mast + 2, mast + reach, hullHeight + i, rig.accent);
       }
     }
-    if (rig.pennant) row(mast, mast + Math.max(2, Math.round(h * rig.pennant)), h, shirt);
+    if (rig.pennant) row(mast, mast + Math.max(2, Math.round(h * rig.pennant)), h, pennant);
     for (let i = 0; i < hullHeight; i++) {
       const t = i / (hullHeight - 1);
       row(-half + Math.round(stern * t), half - Math.round(bow * t), hullHeight - 1 - i, i ? hull : rig.rail);
@@ -201,7 +260,7 @@ function createShoreEvents(seed, palette, windDirection) {
     const drift = (offset % span + span) % span;
     ctx.fillStyle = glow;
     for (let i = 0; i < count; i++) {
-      const p = phase + i * 2.4;
+      const p = bugPhase + i * 2.4;
       const wander = Math.sin(p) * 12 + Math.cos(p + time * 0.67) * 9;
       const x = Math.round((i * span / count + wander - drift + 2 * span) % span) - 4;
       const dy = Math.round(12 + 8 * Math.sin(i * 7.2 + time * 0.47) + 3 * Math.cos(time * 1.9 + i));
@@ -299,9 +358,9 @@ function createShoreEvents(seed, palette, windDirection) {
   return function draw(ctx, width, horizon, time, offset, coast, chop, scrollSpeed = 0) {
     if (walkers) {
       if (coast) {
-        for (const path of coast.paths) walk(ctx, width, horizon, time, path.center, path.range, path.phase);
+        for (const path of coast.paths) walk(ctx, width, horizon, time, path.center, path.range, path.group);
       } else {
-        walk(ctx, width, horizon, time, width / 2, Math.max(1, width * 0.32), phase);
+        walk(ctx, width, horizon, time, width / 2, Math.max(1, width * 0.32), residents);
       }
     }
     if (bugs) fireflies(ctx, width, horizon, time, offset);

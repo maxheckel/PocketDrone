@@ -37,7 +37,9 @@ Use these options to choose the waveform source for the lead, bass and drone. Th
 | Pi 5 environment variable | `POCKET_DRONE_VOICES=mixed` | `POCKET_DRONE_VOICES=generated` | `POCKET_DRONE_VOICES=presets` |
 | Pico sketch, set `generatedVoicePercent` before compiling | 50 | 100 | 0 |
 
-The Pico synthesizes occasional sung words and short phrases from the same vocabulary as the web player. It sings in the current scale and starts each phrase on a beat. The first phrase waits a randomly chosen 6–20 seconds before entering on a beat. If you edit the web lyric tables, run `node scripts/generate-pico-lyrics.cjs` to refresh the Pico's pronunciation tables before compiling.
+The web, Pi 5 and Pico 2 players generate a new singer for each song. The voice keeps its register preference, vowel resonances, brightness, harmonic balance, breath, vibrato speed and depth, pitch glide and softness across phrases. A low lead leaves room for a higher singer. Slow songs allow longer slides between notes. These settings come from the song itself, so the same web link brings back the same singer.
+
+Each phrase starts on a beat and follows the current melody. The first phrase waits a randomly chosen 6–20 seconds before entering. If you edit the web lyric tables, run `node scripts/generate-pico-lyrics.cjs` to refresh the Pico's pronunciation tables before compiling.
 
 ## Assemble
 

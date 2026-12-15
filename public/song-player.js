@@ -55,7 +55,7 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     const secondsPerBar = scene.stepsPerBar * 30 / scene.bpm;
     const earliestBar = Math.max(firstPassSteps / scene.stepsPerBar, Math.ceil(300 / secondsPerBar));
     const latestBar = Math.floor(900 / secondsPerBar);
-    const bars = earliestBar + Math.floor(compose() * (latestBar - earliestBar + 1));
+    const bars = earliestBar + Math.floor(scene.lengthRoll * (latestBar - earliestBar + 1));
     automaticChangeAt = scene.nextBeatAt + bars * secondsPerBar;
     const landscape = monitor.setScene(scene, startsAt, manual, song?.landscape);
     trackHistory?.remember({ ...song, landscape });

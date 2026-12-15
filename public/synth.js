@@ -345,6 +345,31 @@ const consonantFormants = {
 };
 const stopFrequencies = { b: 800, d: 2300, g: 1500, k: 1700, p: 950, t: 2900 };
 
+// One singer for the whole song. Keep each control in [0, 1]. Leave a
+// little more room above low leads, and give slow tunes longer slides.
+function randomSinger(random, bpm, octave) {
+  const register = random() * 0.8 + (octave < 2 ? 0.2 : 0);
+  const speed = (bpm - 48) / 192;
+  return {
+    register,
+    formant: random() * 0.75 + register * 0.25,
+    brightness: random(),
+    hollow: random(),
+    breath: random() ** 2,
+    vibrato: random() ** 1.5,
+    rate: random() * 0.8 + speed * 0.2,
+    glide: random() * (1 - speed * 0.45),
+    softness: random()
+  };
+}
+
+// Roll off the upper harmonics and vary how much of the even series
+// survives, from a soft hollow tone to a bright, full buzz.
+function singerPartials({ brightness, hollow }) {
+  const slope = 1.45 - 0.65 * brightness;
+  return Array.from({ length: 40 }, (_, i) => (i % 2 ? 1 - 0.82 * hollow : 1) / (i + 1) ** slope);
+}
+
 function supportTone(scale) {
   return [7, 8, 5, 6].find(interval => scale.notes.includes(interval)) ?? scale.notes[scale.notes.length - 1];
 }
@@ -763,7 +788,10 @@ function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.ra
     swing: meter.denominator === 4 ? 0.05 + random() * 0.06 : 0,
     nextBeatAt,
     nextWordAt: nextBeatAt + 6 + random() * 14,
-    generated: generatedVoices(voiceMode, random, lead.style, bass.style)
+    generated: generatedVoices(voiceMode, random, lead.style, bass.style),
+    // Draw the length in its original slot so existing links end on the same bar.
+    lengthRoll: random(),
+    singer: randomSinger(random, bpm, octave)
   };
 }
 
@@ -793,8 +821,10 @@ function lyricPitches(scene, count, random = Math.random) {
     const end = scale.notes[notes.at(-1)];
     line[count - 1] = before > 7 && Math.abs(end - before) < before ? end : 0;
   }
-  const center = tonic + (Math.min(...line) + Math.max(...line)) / 2;
-  const base = tonic < 42 || center < 46 ? tonic + 12 : tonic;
+  const top = tonic + Math.max(...line);
+  const center = (tonic + Math.min(...line) + top) / 2;
+  // Choose the octave once per line, keeping the whole riff between E2 and E4.
+  const base = tonic < 40 || (center < 38 + 12 * scene.singer.register && top <= 52) ? tonic + 12 : tonic;
   return line.map(interval => frequency(base + interval));
 }
 
@@ -1010,7 +1040,16 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     return source;
   }
 
+  let singerWave;
   function singLyric(scene, when, beatLength) {
+    const { singer } = scene;
+    singerWave ??= wave(singerPartials(singer));
+    const formantScale = 0.79 + 0.42 * singer.formant;
+    const bands = [1.05 - 0.20 * singer.brightness, 0.62 + 0.52 * singer.brightness, 0.20 + 0.46 * singer.brightness];
+    // The brightest waves lose some low harmonics to peak normalization.
+    const toneLevel = (1 - 0.26 * singer.breath) * (1 + 0.8 * Math.max(0, singer.brightness - 0.65));
+    const vibratoHz = 4.1 + 2.3 * singer.rate;
+    const slideSeconds = 0.015 + 0.19 * singer.glide;
     const words = randomLyric(random);
     const pitches = lyricPitches(scene, words.length, random);
     const sounds = words.flatMap((entry, wordIndex) => {
@@ -1055,16 +1094,17 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
       const envelope = audio.createGain();
       const nextVowel = vowelFormants[sounds[soundIndex + 1]?.phoneme];
       let consonantFrequency = stopFrequency || 1600;
-      if (breath) consonantFrequency = 530;
       if (fricative) consonantFrequency = (phoneme === 'dh' ? 1900 : buzz ? 3100 : 4200) + random() * 650;
       if (formants) {
-        source.type = 'sawtooth';
+        source.setPeriodicWave(singerWave);
         source.frequency.value = pitch;
       }
-      let peak = vowel ? 0.32 : formants ? 0.23 : fricative ? 0.085 : 0.11;
-      if (breath) peak = 0.1;
-      if (buzz) peak = 0.075;
+      let peak = vowel ? 0.32 : formants ? 0.135 : fricative ? 0.075 : 0.095;
+      if (breath) peak = 0.075 + 0.05 * singer.breath;
+      if (fricative || stopFrequency) peak *= 1.05 - 0.32 * singer.softness;
       if (stressed) peak = 0.35;
+      // High fundamentals tend to hit the vowel resonances harder.
+      if (formants) peak *= Math.sqrt(145 * formantScale / pitch);
       if (light) peak *= 0.67;
       // Keep the vowel on the grid and place a short burst of air against it.
       const burst = stopFrequency ? 0.055 : 0.125;
@@ -1074,55 +1114,75 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
       const endAt = at + duration - (initial ? 0 : skip);
       const sounding = endAt - onsetAt;
       if (vowel && stressed) {
-        const curve = Float32Array.from({ length: 40 }, (_, sample) => {
-          const progress = sample / 39;
-          const time = progress * duration;
-          const glide = Math.max(0, 1 - time / Math.min(0.09, duration * 0.33)) ** 2;
-          const center = pitch + ((previousPitch ?? pitch * 0.986) - pitch) * glide;
-          const vibrato = Math.min(1, Math.max(0, (time - 0.045) / 0.1)) * Math.sin(time * 5.2 * Math.PI * 2);
-          return center * (1 + 0.012 * vibrato);
+        const start = previousPitch ?? pitch * (1 - 0.042 * singer.glide);
+        const points = Math.ceil(duration * 100);
+        const curve = Float32Array.from({ length: points + 1 }, (_, sample) => {
+          const time = sample * duration / points;
+          const glide = Math.max(0, 1 - time / Math.min(slideSeconds, duration * 0.4)) ** 2;
+          const center = pitch + (start - pitch) * glide;
+          const vibrato = Math.min(1, Math.max(0, (time - 0.045) / 0.1)) * Math.sin(time * vibratoHz * Math.PI * 2);
+          return center * (1 + 0.023 * singer.vibrato * vibrato);
         });
         source.frequency.setValueCurveAtTime(curve, at, duration);
       }
       envelope.gain.setValueAtTime(0, onsetAt);
-      envelope.gain.linearRampToValueAtTime(peak, onsetAt + Math.min(stressed ? 0.035 : 0.014, sounding * 0.15));
-      envelope.gain.linearRampToValueAtTime(peak * 0.72, endAt - Math.min(stressed ? 0.05 : 0.022, sounding * 0.25));
+      const attack = stressed ? 0.012 + 0.060 * singer.softness : 0.008 + 0.016 * singer.softness;
+      const release = stressed ? 0.024 + 0.070 * singer.softness : 0.022;
+      envelope.gain.linearRampToValueAtTime(peak, onsetAt + Math.min(attack, sounding * 0.2));
+      envelope.gain.linearRampToValueAtTime(peak * 0.72, endAt - Math.min(release, sounding * 0.25));
       envelope.gain.linearRampToValueAtTime(0, endAt);
       if (formants) {
+        // Air passes through the same mouth as the pitched source. Keep
+        // the noise inside the vowel envelope, including on long notes.
+        const air = audio.createGain();
+        air.gain.value = 0.76 * singer.breath;
+        const tone = audio.createGain();
+        tone.gain.value = toneLevel;
+        source.connect(tone);
+        const noise = noiseSource();
+        noise.loop = true;
+        noise.connect(air);
+        noise.start(onsetAt, (onsetAt - when) % 1);
+        noise.stop(endAt);
         formants.forEach((center, band) => {
           const filter = audio.createBiquadFilter();
           const bandGain = audio.createGain();
           filter.type = 'bandpass';
-          filter.frequency.setValueAtTime(center, at);
-          if ((phoneme === 'w' || phoneme === 'y') && nextVowel) {
-            filter.frequency.linearRampToValueAtTime((center + nextVowel[band]) / 2, endAt);
+          filter.frequency.setValueAtTime(center * formantScale, at);
+          if (!vowel && nextVowel) {
+            const blend = 0.45 + singer.softness * 0.4;
+            filter.frequency.linearRampToValueAtTime((center + (nextVowel[band] - center) * blend) * formantScale, endAt);
           }
           if (phoneme === 'eye') {
-            filter.frequency.setValueAtTime(center, at + duration * 0.35);
-            filter.frequency.linearRampToValueAtTime(vowelFormants.ih[band], at + duration * 0.9);
+            filter.frequency.setValueAtTime(center * formantScale, at + duration * 0.35);
+            filter.frequency.linearRampToValueAtTime(vowelFormants.ih[band] * formantScale, at + duration * 0.9);
           }
           filter.Q.value = vowel ? [4, 5, 4][band] : 2.5;
-          bandGain.gain.value = [1, 0.85, 0.35][band];
-          source.connect(filter);
+          bandGain.gain.value = bands[band];
+          tone.connect(filter);
+          air.connect(filter);
           filter.connect(bandGain);
           bandGain.connect(envelope);
         });
       } else {
         const filter = audio.createBiquadFilter();
         filter.type = 'bandpass';
-        filter.frequency.value = breath ? nextVowel?.[1] ?? 1400 : consonantFrequency;
+        filter.frequency.value = breath ? (nextVowel?.[1] ?? 1400) * formantScale : consonantFrequency * Math.sqrt(formantScale);
         filter.Q.value = breath ? 0.6 : fricative ? 0.8 : 1.3;
         source.connect(filter);
         filter.connect(envelope);
         if (buzz) {
           const voicing = audio.createOscillator();
           const voicingFilter = audio.createBiquadFilter();
-          voicing.type = 'sawtooth';
+          voicing.setPeriodicWave(singerWave);
           voicing.frequency.value = pitch;
           voicingFilter.type = 'lowpass';
-          voicingFilter.frequency.value = 720;
+          voicingFilter.frequency.value = 720 * formantScale;
+          const buzzLevel = audio.createGain();
+          buzzLevel.gain.value = 0.86 - 0.36 * singer.softness;
           voicing.connect(voicingFilter);
-          voicingFilter.connect(envelope);
+          voicingFilter.connect(buzzLevel);
+          buzzLevel.connect(envelope);
           voicing.start(onsetAt);
           voicing.stop(endAt);
         }

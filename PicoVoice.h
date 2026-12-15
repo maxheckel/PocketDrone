@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdint.h>
 #include "PicoLyrics.h"
+#include "PicoSound.h"
 
 namespace pocket_voice {
 using pocket_lyrics::Kind;
@@ -11,10 +12,46 @@ using pocket_lyrics::Phone;
 template<uint32_t sampleRate>
 class Voice {
  public:
-  explicit Voice(const int16_t *sineTable) : sineTable(sineTable) {}
-
   bool active() const { return wordIndex < wordCount; }
-  void stop() { wordCount = wordIndex = 0; }
+
+  // Match randomSinger in public/synth.js. Build once per song, outside
+  // the sample loop. The per-line seed in start() only changes the lyrics.
+  void newSinger(int bpm, int octave, uint32_t seed) {
+    wordCount = wordIndex = 0;
+    randomState = seed ? seed : 1;
+    const auto roll = [this]() { return (nextRandom() >> 8) * (1.0f / 16777216.0f); };
+    const float speed = (bpm - 48) / 192.0f;
+    const float range = roll() * 0.8f + (octave < 2 ? 0.2f : 0);
+    const float formant = roll() * 0.75f + range * 0.25f;
+    const float brightness = roll();
+    const float hollow = roll();
+    const float air = roll();
+    const float breath = air * air;
+    const float vibrato = roll();
+    const float rate = roll() * 0.8f + speed * 0.2f;
+    glideAmount = roll() * (1.0f - speed * 0.45f);
+    softness = roll();
+
+    registerThreshold = 38 + 12 * range;
+    formantScale = 0.79f + 0.42f * formant;
+    consonantScale = sqrtf(formantScale);
+    breathPeak = 0.075f + 0.05f * breath;
+    buzzLevel = 0.30f * (0.86f - 0.36f * softness);
+    weights[0] = 1.05f - 0.20f * brightness;
+    weights[1] = 0.62f + 0.52f * brightness;
+    weights[2] = 0.20f + 0.46f * brightness;
+    vibratoStep = phaseStep(4.1f + 2.3f * rate);
+    vibratoDepth = (0.023f / 32768.0f) * vibrato * sqrtf(vibrato);
+    toneLevel = (1 - 0.26f * breath) * (1 + 0.8f * fmaxf(0, brightness - 0.65f));
+    airLevel = 0.76f * breath;
+    // The voice stays below E4 plus vibrato, so even the 40th harmonic
+    // fits below the 16 kHz Nyquist limit.
+    float partials[40];
+    for (int h = 1; h <= 40; ++h) {
+      partials[h - 1] = (h % 2 ? 1 : 1 - 0.82f * hollow) * powf(h, 0.65f * brightness - 1.45f);
+    }
+    pocket_sound::buildWave(pocket_sound::CustomSinger, partials);
+  }
 
   uint32_t start(uint32_t beatFrames, bool halfTime, int tonic, const uint8_t *scale,
                  const uint8_t *motif, uint8_t motifLength, uint32_t seed) {
@@ -49,9 +86,12 @@ class Voice {
       if (note < low) low = note;
       if (note > high) high = note;
     }
-    const int root = tonic < 42 || 2 * tonic + low + high < 92 ? tonic + 12 : tonic;
+    const float center = tonic + (low + high) * 0.5f;
+    const int root = tonic < 40 || (center < registerThreshold && tonic + high <= 52) ? tonic + 12 : tonic;
     for (int i = 0; i < wordCount; ++i) {
-      wordSteps[i] = phaseStep(440.0f * exp2f((root + lineNotes[i] - 69) / 12.0f));
+      const float pitch = 440.0f * exp2f((root + lineNotes[i] - 69) / 12.0f);
+      wordSteps[i] = phaseStep(pitch);
+      wordLevels[i] = sqrtf(145 * formantScale / pitch);
     }
 
     tickFrames = beatFrames * (halfTime ? 2 : 1) / (wordCount >= 4 ? 12 : 8);
@@ -78,27 +118,27 @@ class Voice {
     uint32_t step = wordSteps[wordIndex];
     if (stressedVowel) {
       const float glide = fmaxf(0.0f, 1.0f - age * glideSlope);
-      const float vibrato = sineTable[vibratoPhase >> 22] * (0.012f / 32768.0f);
-      vibratoPhase += phaseStep(5.2f);
+      const float vibrato = pocket_sound::waves[pocket_sound::Sine][vibratoPhase >> 22] * vibratoDepth;
+      vibratoPhase += vibratoStep;
+      const float depth = fminf(1.0f, fmaxf(0.0f, age * vibratoAttack - 0.45f));
       step = uint32_t((step + (previousStep - float(step)) * glide * glide) *
-                      (1.0f + vibrato * fminf(1.0f, age * vibratoAttack)));
+                      (1.0f + vibrato * depth));
     }
     phase += step;
-    const float sine = sineTable[phase >> 22] * (1.0f / 32768.0f);
-    const float saw = (phase >> 16) * (1.0f / 32768.0f) - 1.0f;
+    const float tone = pocket_sound::waves[pocket_sound::CustomSinger][phase >> 22] * (1.0f / 32768.0f);
+    const float noise = (nextRandom() >> 16) * (1.0f / 32768.0f) - 1.0f;
     const bool voiced = kind == Kind::Vowel || kind == Kind::Sonorant;
-    // The rising saw and sine have opposite fundamentals. Trim the
-    // upper harmonics while keeping the sung note at nearly the same level.
-    const float input = voiced ? saw * 0.59f + sine * 0.03f : (nextRandom() >> 16) * (1.0f / 32768.0f) - 1.0f;
+    const float input = voiced ? 0.59f * (tone * toneLevel + noise * airLevel) : noise;
     if (glideBands && (age & 31) == 0) {
       const float progress = age * segmentSlope;
       const float amount = fminf(1.0f, fmaxf(0.0f, (progress - glideFrom) * glideRate));
       for (uint8_t band = 0; band < bandCount; ++band) filters[band].interpolate(amount);
     }
-    constexpr float weights[] = {1.0f, 0.85f, 0.35f};
     float voice = 0;
-    for (uint8_t band = 0; band < bandCount; ++band) voice += filters[band].sample(input) * weights[band];
-    if (kind == Kind::Buzz) voice += sine * 0.30f;
+    for (uint8_t band = 0; band < bandCount; ++band) {
+      voice += filters[band].sample(input) * (voiced ? weights[band] : 1.0f);
+    }
+    if (kind == Kind::Buzz) voice += tone * buzzLevel;
 
     const float envelope = age < attackEnd ? (age - onset) * attackSlope :
         age >= releaseStart ? (soundEnd - age - 1) * releaseSlope : peak - (age - attackEnd) * decaySlope;
@@ -195,8 +235,9 @@ class Voice {
     soundEnd = onset + sounding;
     ++phoneIndex;
     if (stressedVowel) {
-      previousStep = wordIndex ? wordSteps[wordIndex - 1] : wordSteps[wordIndex] * 0.986f;
-      glideSlope = 1.0f / fmaxf(1.0f, fminf(sampleRate * 0.09f, frames * 0.33f));
+      previousStep = wordIndex ? wordSteps[wordIndex - 1] : wordSteps[wordIndex] * (1 - 0.042f * glideAmount);
+      const float slide = sampleRate * (0.015f + 0.19f * glideAmount);
+      glideSlope = 1.0f / fmaxf(1.0f, fminf(slide, frames * 0.4f));
       vibratoPhase = 0;
     }
 
@@ -204,15 +245,19 @@ class Voice {
     float q = 1.3f;
     switch (kind) {
       case Kind::Vowel: peak = stress ? 0.35f : 0.32f; q = 4.0f; break;
-      case Kind::Sonorant: peak = 0.23f; q = 2.5f; break;
+      case Kind::Sonorant: peak = 0.135f; q = 2.5f; break;
       case Kind::Fricative: peak = 0.075f; q = 0.9f; break;
       case Kind::Buzz: peak = 0.07f; q = 0.8f; break;
-      case Kind::Breath: peak = 0.10f; q = 0.6f; break;
+      case Kind::Breath: peak = breathPeak; q = 0.6f; break;
       case Kind::Stop: break;
     }
     if (light) peak *= 0.67f;
-    const uint32_t attack = uint32_t(fmaxf(1, fminf(sampleRate * (stress ? 0.035f : 0.014f), sounding * 0.15f)));
-    const uint32_t release = uint32_t(fmaxf(1, fminf(sampleRate * (stress ? 0.05f : 0.022f), sounding * 0.25f)));
+    if (voiced) peak *= wordLevels[wordIndex];
+    else if (kind != Kind::Breath) peak *= 1.05f - 0.32f * softness;
+    const float rise = stress ? 0.012f + 0.060f * softness : 0.008f + 0.016f * softness;
+    const float fall = stress ? 0.024f + 0.070f * softness : 0.022f;
+    const uint32_t attack = uint32_t(fmaxf(1, fminf(sampleRate * rise, sounding * 0.2f)));
+    const uint32_t release = uint32_t(fmaxf(1, fminf(sampleRate * fall, sounding * 0.25f)));
     attackEnd = onset + attack;
     releaseStart = soundEnd - release;
     attackSlope = peak / attack;
@@ -220,7 +265,7 @@ class Voice {
     decaySlope = peak * 0.28f / (releaseStart - attackEnd);
 
     const bool diphthong = phone == Phone::eye;
-    const bool vowelTransition = (phone == Phone::w || phone == Phone::y) && nextIsVowel;
+    const bool vowelTransition = kind == Kind::Sonorant && nextIsVowel;
     glideBands = diphthong || vowelTransition;
     glideFrom = diphthong ? 0.35f : 0.0f;
     glideRate = diphthong ? 1.0f / 0.55f : 1.0f;
@@ -230,16 +275,21 @@ class Voice {
       if (kind == Kind::Breath && nextIsVowel) frequency = next->center[1];
       uint16_t target = 0;
       if (diphthong) target = formants[uint8_t(Phone::ih)].center[i];
-      else if (vowelTransition) target = (frequency + next->center[i]) / 2;
+      else if (vowelTransition) target = frequency + (next->center[i] - frequency) * (0.45f + softness * 0.4f);
+      frequency *= (voiced || kind == Kind::Breath) ? formantScale : consonantScale;
+      target *= formantScale;
       filters[bandCount++].configure(frequency, target, kind == Kind::Vowel && i == 1 ? 5.0f : q);
     }
   }
 
-  const int16_t *sineTable;
+  float registerThreshold, formantScale, consonantScale, weights[3], toneLevel, airLevel, breathPeak, buzzLevel;
+  float vibratoDepth, glideAmount, softness;
+  uint32_t vibratoStep;
   Bandpass filters[3];
   uint32_t randomState = 1;
   uint8_t lyric[pocket_lyrics::maxWords];
   uint32_t wordSteps[pocket_lyrics::maxWords];
+  float wordLevels[pocket_lyrics::maxWords];
   uint8_t wordCount = 0, wordIndex = 0, phoneIndex = 0, bandCount = 0;
   uint32_t tickFrames = 0, frames = 0, position = 0, onset = 0, soundEnd = 0;
   uint32_t attackEnd = 0, releaseStart = 0;

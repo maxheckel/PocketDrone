@@ -16,7 +16,7 @@ enum Wave : uint8_t {
   Reed, StringTone, Vowel,
   Glass, Tine, Chime,
   presetCount, CustomLead = presetCount, CustomAnswer, CustomLeadEdge,
-  CustomBass, CustomBassEdge, CustomDrone, CustomShadow, waveCount
+  CustomBass, CustomBassEdge, CustomDrone, CustomShadow, CustomSinger, waveCount
 };
 inline int16_t waves[waveCount][1024];
 
@@ -37,13 +37,14 @@ inline uint8_t chooseTone(bool bass, int a, int b = -1, int c = -1, int d = -1) 
   return pool[random(count)];
 }
 
-inline void buildWave(int shape, const float *partials) {
+template<size_t harmonics>
+inline void buildWave(int shape, const float (&partials)[harmonics]) {
   // Sine harmonics have odd symmetry. Compute half a cycle once per patch.
   static float half[512];
   float peak = 0;
   for (int i = 1; i < 512; ++i) {
     float value = 0;
-    for (int h = 1; h <= 8; ++h) value += partials[h - 1] * waves[Sine][i * h % 1024];
+    for (size_t h = 1; h <= harmonics; ++h) value += partials[h - 1] * waves[Sine][i * h % 1024];
     half[i] = value;
     peak = fmaxf(peak, fabsf(value));
   }

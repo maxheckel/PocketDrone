@@ -11,7 +11,7 @@ using pocket_sound::Osc;
 
 I2S audio(OUTPUT);
 constexpr int button = 15;
-pocket_voice::Voice<rate> singer(pocket_sound::waves[0]);
+pocket_voice::Voice<rate> singer;
 pocket_sound::Drums kit;
 pocket_sound::Space space;
 pocket_sound::BarEffects effects;
@@ -906,7 +906,7 @@ void newScene() {
   randomizeVoices();
   effects.reset();
   swing = meter->denominator == 4 ? beat / 2 * random(5, 12) / 100 : 0;
-  singer.stop();
+  singer.newSinger(bpm, leadOctave, get_rand_32());
   framesUntilLyric = random(6 * rate, 20 * rate + 1);
   uint32_t firstPassSteps = 0;
   for (int i = 0; i < sectionCount; ++i) firstPassSteps += motifs[sections[i].motif].length;

@@ -85,10 +85,14 @@ assert.match(earlier.location.hash, /^#song=2\./);
 // Pin an automatic change with a low lead, two previous articulations and a delayed vocal entrance.
 const fixture = openTab('#song=2.m1.8910febb.77446852.7251d1003.86ff9f81.07310012');
 const { scene, landscape, firstRoll } = fixture.tracks[0];
-const canonical = JSON.stringify({ scene, landscape, firstRoll },
+// The added vocalist must not move any of the existing musical or landscape choices.
+const { singer, lengthRoll, ...originalScore } = scene;
+const canonical = JSON.stringify({ scene: originalScore, landscape, firstRoll },
   (key, value) => typeof value === 'number' ? Number(value.toFixed(8)) : value);
 assert.equal(createHash('sha256').update(canonical).digest('hex'),
   '5faa6bd28825f95fada525226ca8d2dd6d8c00742d3fc8847682b72e750275d7');
+assert(singer && lengthRoll >= 0 && lengthRoll < 1);
+assert.equal(snapshot(openTab(fixture.location.hash, null, 1).tracks[0]), snapshot(fixture.tracks[0]));
 assert.equal(fixture.finishSong(), 641);
 
 const storage = new Map();
@@ -115,6 +119,7 @@ const secondHash = location.hash;
 assert.match(secondHash, /^#song=2\.g1\./);
 assert.notEqual(tracks[1].scene.lead.style, first.lead.style);
 assert.notEqual(tracks[1].scene.bass.style, first.bass.style);
+assert.notDeepEqual(tracks[1].scene.singer, first.singer);
 const second = snapshot(tracks[1]);
 assert.equal(snapshot(openTab(secondHash, null, 991, 'mixed').tracks[0]), second);
 assert.notEqual(secondHash, fresh.location.hash); // Each listener gets their own next song.

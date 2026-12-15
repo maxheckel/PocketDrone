@@ -13,6 +13,7 @@ const families = vm.runInContext('family', synth);
 const spectra = new Set(), combinations = new Set();
 const hooks = new Set(), tempos = new Set(), registers = new Set(), counts = new Set();
 const styles = new Set(), bassRegisters = new Set(), spans = new Set();
+const singerWaves = new Set(), vocalOctaves = new Set();
 
 // Measure the written riff without depending on key, instrument or tempo.
 function attacks(bar) {
@@ -100,6 +101,14 @@ for (let i = 0; i < 500; i++) {
   hooks.add(JSON.stringify([calls[0], motifs[0].lateStep]));
   assert.deepEqual(calls[0].map(([step]) => step), calls[1].map(([step]) => step));
 
+  // The singer has a song-long timbre, independent of the lead's waveform mode.
+  const singer = scene.singer;
+  assert(Object.values(singer).every(value => value >= 0 && value <= 1));
+  const voice = synth.singerPartials(singer);
+  assert.equal(voice[0], 1);
+  assert(voice.every(value => Number.isFinite(value) && value > 0 && value <= 1));
+  singerWaves.add(voice.join(','));
+
   // Check both a sung opening and a later fragment of the same riff.
   for (const roll of [0, 0.93]) {
     for (let count = 1; count <= 6; count++) {
@@ -107,7 +116,9 @@ for (let i = 0; i < 500; i++) {
       const intervals = pitches.map(hz => Math.round(69 + 12 * Math.log2(hz / 440)) - scene.tonic);
       assert.equal(intervals.length, count);
       assert(intervals.every(note => scale.notes.includes(note % 12)));
+      assert(intervals.every(note => scene.tonic + note >= 40 && scene.tonic + note <= 64));
       assert.equal(new Set(intervals.map(note => Math.floor(note / 12))).size, 1);
+      vocalOctaves.add(Math.floor(intervals[0] / 12));
       if (!roll) assert.equal(intervals[0] % 12, scale.notes[calls[0][0][1]]);
     }
   }
@@ -171,6 +182,11 @@ assert(tempos.size > 150);
 assert.deepEqual([...registers].sort(), [0, 1, 2, 3]);
 assert.deepEqual([...bassRegisters].sort(), [-12, 0]);
 assert.equal(styles.size, 12);
+assert.equal(singerWaves.size, 500);
+assert.deepEqual([...vocalOctaves].sort(), [0, 1]);
+const lowLead = synth.randomSinger(() => 0.5, 48, 0);
+const highLead = synth.randomSinger(() => 0.5, 240, 3);
+assert(lowLead.register > highLead.register && lowLead.glide > highLead.glide && lowLead.rate < highLead.rate);
 assert.equal(spans.size, 4);
 assert.deepEqual([...counts].sort(), [3, 4, 5]);
 assert.equal(combinations.size, 8);
