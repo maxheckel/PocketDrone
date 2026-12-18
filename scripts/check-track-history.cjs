@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generated') {
+function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generated', autoplay = true) {
   let tick;
   const tracks = [];
   const location = { hash };
@@ -47,7 +47,7 @@ function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generat
   };
   const history = app.createTrackHistory();
   const player = app.createSongPlayer(audio, {}, monitor, voiceMode, history);
-  player.setPlaying(true);
+  if (autoplay) player.setPlaying(true);
 
   function finishSong() {
     // Move to successive downbeats without running all the intervening notes.
@@ -171,4 +171,96 @@ for (const bad of [null, '', code.slice(1), '3' + code.slice(1), code + 'x', cod
   assert.equal(app.decodeSong(bad), undefined);
 }
 assert.match(openTab('#song=malformed').location.hash, /^#song=2\./);
-console.log('Share links, fresh tabs, timing, automatic changes, paused navigation, reload and 20-track limit passed.');
+
+// A listener can choose a tempo before the first Play gesture. The other
+// three settings, instrument mode and landscape must still match the link.
+const editor = openTab(firstHash, null, 93, 'presets', false);
+const { defaults } = editor.player.settings;
+assert.equal(defaults.bpm, first.bpm);
+const bpm = first.bpm === 240 ? 48 : 240;
+editor.player.applySettings({ bpm });
+assert.equal(editor.tracks.length, 0);
+editor.player.setPlaying(true);
+const edited = editor.tracks[0];
+assert.equal(edited.scene.bpm, bpm);
+assert.equal(edited.scene.tonic, first.tonic);
+assert.equal(edited.scene.scale.name, first.scale.name);
+assert.equal(edited.scene.meter.numerator, first.meter.numerator);
+assert.equal(edited.landscape.seed, tracks[0].landscape.seed);
+assert.equal(editor.location.hash, firstHash + '.' + bpm + '---');
+assert.equal(snapshot(openTab(editor.location.hash).tracks[0]), snapshot(edited));
+
+// Pinning an existing value updates the link without restarting the song.
+editor.player.applySettings({ bpm, key: defaults.key });
+assert.equal(editor.tracks.length, 1);
+const pinnedHash = editor.location.hash;
+editor.player.setPlaying(false);
+const fixed = { bpm: 48, key: 0, scale: 0, meter: 0 };
+editor.player.applySettings(fixed);
+assert.equal(editor.tick, undefined);
+const pinned = editor.tracks.at(-1);
+assert.equal(pinned.scene.tonic, 36);
+assert.equal(pinned.scene.scale.name, 'Major pentatonic');
+assert.equal(pinned.scene.stepsPerBar, 6);
+assert.equal(snapshot(openTab(editor.location.hash).tracks[0]), snapshot(pinned));
+editor.player.previous();
+assert.equal(editor.location.hash, pinnedHash);
+assert.equal(snapshot(editor.tracks.at(-1)), snapshot(edited));
+editor.player.applySettings({});
+assert.equal(editor.location.hash, firstHash);
+assert.equal(snapshot(editor.tracks.at(-1)), original);
+
+// Hold the same meter and scale across both kinds of song change, even
+// though the unconstrained composer ordinarily avoids the previous choices.
+const high = { bpm: 240, key: 11, scale: 16, meter: 4 };
+editor.player.setPlaying(true);
+editor.player.applySettings(high);
+editor.player.randomize();
+editor.finishSong();
+const newSongs = editor.tracks.slice(-3);
+assert.equal(new Set(newSongs.map(track => track.firstRoll)).size, 3);
+for (const { scene } of newSongs) {
+  assert.equal(scene.bpm, high.bpm);
+  assert.equal(scene.tonic, 47);
+  assert.equal(scene.scale.name, 'Double harmonic');
+  assert.equal(scene.stepsPerBar, 7);
+  assert(scene.song.motifs.every(motif => motif.length % 7 === 0));
+}
+assert.equal(snapshot(openTab(editor.location.hash).tracks[0]), snapshot(newSongs.at(-1)));
+for (const suffix of ['47---', '241---', '120.5---', '100-12--', '--17-', '---5', '---', '240-11-16-4-0']) {
+  assert.equal(app.decodeSong(code + '.' + suffix), undefined);
+}
+
+// Exercise every key, scale and meter combination, cycling through the
+// entire tempo range. Check the actual score against a fresh link decoding.
+const { names, scaleOptions, timeSignatures, minBpm, maxBpm } = vm.runInContext(
+  '({ names, scaleOptions, timeSignatures, minBpm, maxBpm })', app);
+function compose(track) {
+  return app.randomScene(track.previous, 0, track.voiceMode, app.cityRandom(track.scoreSeed), track.fixed);
+}
+let combinations = 0;
+for (const key of names.keys()) {
+  for (const [scale, option] of scaleOptions.entries()) {
+    for (const [meter, signature] of timeSignatures.entries()) {
+      const bpm = minBpm + combinations % (maxBpm - minBpm + 1);
+      const song = { ...recipe, scoreSeed: combinations + 1, fixed: { bpm, key, scale, meter } };
+      const score = compose(song);
+      assert.equal(score.bpm, bpm);
+      assert.equal(score.tonic, 36 + key);
+      assert.equal(score.lead.rootNote, score.tonic);
+      assert([score.tonic, score.tonic - 12].includes(score.bass.rootNote));
+      assert.equal(score.scale, option);
+      assert.equal(score.meter, signature);
+      assert.equal(score.stepsPerBar, signature.numerator * 8 / signature.denominator);
+      assert(score.song.motifs.every(motif => motif.length % score.stepsPerBar === 0));
+      for (const hz of app.lyricPitches(score, 6, app.cityRandom(song.performanceSeed))) {
+        const midi = Math.round(69 + 12 * Math.log2(hz / 440));
+        assert(option.notes.includes((midi - score.tonic) % 12));
+      }
+      assert.deepEqual(compose(app.decodeSong(app.encodeSong(song))), score);
+      combinations++;
+    }
+  }
+}
+console.log(`Checked ${combinations} key, scale and time signature combinations at ${minBpm}–${maxBpm} BPM.`);
+console.log('Shared links, editor choices, timing, automatic changes, paused navigation, reload and 20-track limit passed.');

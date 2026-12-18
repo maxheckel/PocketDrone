@@ -60,6 +60,10 @@ The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word 
 
 Open `public/index.html` in your browser. For Laravel Forge, use an HTML site with `/public` as the web directory.
 
+Click the song values or the sliders icon in the bottom bar to edit the music. Type a tempo or drag the slider (48–240 BPM), choose a time signature (3/4, 4/4, 5/4, 6/8 or 7/8), tap a piano key, and pick a scale. The dots on the keyboard show the notes in that scale. Applying new values restarts the arrangement with the same seed and landscape. A paused player stays paused.
+
+Changing a value sets it to **Fixed**. To keep a value you already like without restarting the song, tap **Auto** beside it and then **Apply**. **Randomize** and automatic song changes keep fixed choices and generate everything else. Tap **Fixed** to return one value to its original generated choice, or **Reset to auto** for all four, then apply. Shared links and track history include the fixed choices.
+
 To share a song, copy the full web address while it plays. The `#song=` part recreates the track from the beginning, including the instruments, arrangement, lyrics, effects, length, and landscape. Older `#song=1.` links still open with the original seeds and landscape, but the new composer can play a different arrangement. A listener may need to press **Play**. Each listener gets a new random song when it ends. **Randomize** and track changes update the address automatically. If you opened a local HTML file, use the hosted site's address with the same `#song=` suffix to share it with someone else.
 
 Use your keyboard's **Play/Pause** key to pause or resume, **Next Track** to generate a new song, and **Previous Track** to restart the preceding song with its original landscape. You can go back up to 20 tracks, including automatic song changes. History stays in this tab and survives reloads when session storage is available. Skipping while paused keeps playback paused.
