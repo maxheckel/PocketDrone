@@ -2,8 +2,19 @@
 // and chooses its length. The second plays it, including lyrics and later passes.
 // The order of the synth and scenery option lists is part of this format.
 const songVoices = { m: 'mixed', p: 'presets', g: 'generated' };
+const settingLimits = {
+  bpm: [minBpm, maxBpm], key: [0, names.length - 1],
+  scale: [0, scaleOptions.length - 1], meter: [0, timeSignatures.length - 1]
+};
 
-function encodeSong({ version, scoreSeed, performanceSeed, voiceMode, automatic, previous, landscape }) {
+function validSongSettings(fixed) {
+  return Object.entries(fixed).every(([name, value]) => {
+    const limits = settingLimits[name];
+    return Number.isInteger(value) && limits && value >= limits[0] && value <= limits[1];
+  });
+}
+
+function encodeSong({ version, scoreSeed, performanceSeed, voiceMode, automatic, previous, landscape, fixed = {} }) {
   const hex = seed => (seed >>> 0).toString(16).padStart(8, '0');
   const digits = values => values.map(value => value.toString(36)).join('');
   const mode = Object.keys(songVoices).find(key => songVoices[key] === voiceMode) ?? 'm';
@@ -20,14 +31,29 @@ function encodeSong({ version, scoreSeed, performanceSeed, voiceMode, automatic,
     landscape.sunSlot, landscape.sunHeightSlot, Number(landscape.scrollDirection > 0),
     Number(landscape.night), landscape.waterSlot
   ]);
-  return [version, mode + Number(automatic), hex(scoreSeed), hex(performanceSeed), avoid, hex(landscape.seed), view].join('.');
+  const parts = [version, mode + Number(automatic), hex(scoreSeed), hex(performanceSeed), avoid, hex(landscape.seed), view];
+  // Optional BPM-key-scale-meter suffix. Empty slots keep the seeded choices.
+  if (Object.keys(fixed).length) parts.push(Object.keys(settingLimits).map(name => fixed[name]).join('-'));
+  return parts.join('.');
 }
 
 function decodeSong(code) {
-  if (typeof code !== 'string' || code.length > 50) return;
-  const match = /^([12])\.([mpg])([01])\.([0-9a-f]{8})\.([0-9a-f]{8})\.(-|[0-9a-z]{7}(?:[0-3]{2})?)\.([0-9a-f]{8})\.([0-9a-z]{8})$/.exec(code);
+  if (typeof code !== 'string' || code.length > 62) return;
+  const match = /^([12])\.([mpg])([01])\.([0-9a-f]{8})\.([0-9a-f]{8})\.(-|[0-9a-z]{7}(?:[0-3]{2})?)\.([0-9a-f]{8})\.([0-9a-z]{8})(?:\.([0-9-]+))?$/.exec(code);
   if (!match) return;
-  const [, version, mode, automatic, score, performance, avoid, seed, view] = match;
+  const [, version, mode, automatic, score, performance, avoid, seed, view, selection] = match;
+  const fixed = {};
+  if (selection) {
+    const values = selection.split('-');
+    const fields = Object.keys(settingLimits);
+    if (values.length !== fields.length) return;
+    for (const [index, value] of values.entries()) {
+      if (value === '') continue;
+      if (String(Number(value)) !== value) return;
+      fixed[fields[index]] = Number(value);
+    }
+    if (!Object.keys(fixed).length || !validSongSettings(fixed)) return;
+  }
   const digits = text => Array.from(text, char => parseInt(char, 36));
   let previous;
   if (avoid !== '-') {
@@ -50,7 +76,7 @@ function decodeSong(code) {
       (palette.daylight && (night || weatherIndex))) return;
   return {
     version: Number(version), scoreSeed: parseInt(score, 16), performanceSeed: parseInt(performance, 16),
-    voiceMode: songVoices[mode], automatic: automatic === '1', previous,
+    voiceMode: songVoices[mode], automatic: automatic === '1', previous, fixed,
     landscape: {
       palette, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, scrollDirection: direction ? 1 : -1,
       night: Boolean(night), seed: parseInt(seed, 16) | 0, waterSlot
@@ -99,11 +125,11 @@ function createTrackHistory() {
 
   return {
     fromURL,
-    generate(previous, voiceMode, automatic) {
+    generate(previous, voiceMode, automatic, fixed = {}) {
       const [scoreSeed, performanceSeed] = globalThis.crypto?.getRandomValues
         ? crypto.getRandomValues(new Uint32Array(2))
         : Array.from({ length: 2 }, () => Math.floor(Math.random() * 2 ** 32));
-      return { version: 2, scoreSeed, performanceSeed, previous, voiceMode, automatic };
+      return { version: 2, scoreSeed, performanceSeed, previous, voiceMode, automatic, fixed };
     },
     changedLink() {
       if (location.hash === prefix + tracks.at(-1)) return;
@@ -111,9 +137,10 @@ function createTrackHistory() {
       if (!song) showCurrent();
       return song;
     },
-    remember(song) {
+    remember(song, replace = false) {
       const code = encodeSong(song);
       if (code !== tracks.at(-1)) {
+        if (replace) tracks.pop();
         tracks.push(code);
         if (tracks.length > limit) tracks.shift();
         save();

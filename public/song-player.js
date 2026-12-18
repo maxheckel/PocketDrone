@@ -6,6 +6,9 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
   let currentTrack;
   let fadingTrack;
   let automaticChangeAt;
+  // The web editor can preview the first song even while autoplay is blocked.
+  // The native player does not use share links or fixed settings.
+  let recipe = trackHistory?.fromURL() ?? trackHistory?.generate(undefined, voiceMode, false);
 
   function fadeTrack(track, now, duration, target) {
     let level = 0;
@@ -32,11 +35,11 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
 
     const beatAt = startsAt + leadIn;
     const automatic = Boolean(fadingTrack && !manual);
-    const song = replay ?? trackHistory?.generate(scene, voiceMode, automatic);
-    const compose = song ? cityRandom(song.scoreSeed) : Math.random;
-    scene = randomScene(song ? song.previous : scene, beatAt, song?.voiceMode ?? voiceMode, compose);
+    recipe = replay ?? trackHistory?.generate(scene, voiceMode, automatic, recipe?.fixed);
+    const compose = recipe ? cityRandom(recipe.scoreSeed) : Math.random;
+    scene = randomScene(recipe ? recipe.previous : scene, beatAt, recipe?.voiceMode ?? voiceMode, compose, recipe?.fixed);
     // Replay the same first lyric timing even without the original crossfade.
-    if (song?.automatic ?? automatic) {
+    if (recipe?.automatic ?? automatic) {
       scene.nextWordAt = Math.max(scene.nextWordAt, beatAt + autoFadeSeconds + 1.5);
     }
     const output = audio.createGain();
@@ -46,7 +49,7 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     track.synth = createSynth(audio, output, {
       queueBeat(...event) { if (track === currentTrack) monitor.queueBeat(...event); },
       setWord(...event) { if (track === currentTrack) monitor.setWord(...event); }
-    }, song ? cityRandom(song.performanceSeed) : undefined);
+    }, recipe ? cityRandom(recipe.performanceSeed) : undefined);
     track.drone = track.synth.startDrone(scene, startsAt);
     currentTrack = track;
     fadeTrack(track, startsAt, fadeSeconds, 1);
@@ -57,8 +60,11 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     const latestBar = Math.floor(900 / secondsPerBar);
     const bars = earliestBar + Math.floor(scene.lengthRoll * (latestBar - earliestBar + 1));
     automaticChangeAt = scene.nextBeatAt + bars * secondsPerBar;
-    const landscape = monitor.setScene(scene, startsAt, manual, song?.landscape);
-    trackHistory?.remember({ ...song, landscape });
+    const landscape = monitor.setScene(scene, startsAt, manual, recipe?.landscape);
+    if (recipe) {
+      recipe.landscape = landscape;
+      trackHistory.remember(recipe);
+    }
   }
 
   function scheduleNotes() {
@@ -93,6 +99,22 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
 
   return {
     get hasScene() { return Boolean(scene); },
+    get settings() {
+      if (!recipe) return;
+      return { defaults: randomSongSettings(recipe.previous, cityRandom(recipe.scoreSeed)), fixed: { ...recipe.fixed } };
+    },
+    applySettings(fixed) {
+      if (!recipe || !validSongSettings(fixed)) return;
+      const { defaults } = this.settings;
+      const changed = Object.keys(defaults).some(name =>
+        (fixed[name] ?? defaults[name]) !== (recipe.fixed[name] ?? defaults[name]));
+      recipe = { ...recipe, fixed: { ...fixed } };
+      if (!scene) return;
+      // Locking the current values alone shouldn't interrupt playback or add
+      // a duplicate song to Previous Track.
+      if (!changed) trackHistory.remember(recipe, true);
+      else startSong(audio.currentTime + 0.015, 0.4, { manual: true, replay: recipe });
+    },
     setPlaying(playing) {
       playbackRequested = playing;
       if (!playing || audio.state !== 'running') {
@@ -100,7 +122,7 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
         noteTimer = undefined;
         return;
       }
-      if (!scene) startSong(audio.currentTime, 1.4, { replay: trackHistory?.fromURL() });
+      if (!scene) startSong(audio.currentTime, 1.4, { replay: recipe });
       if (noteTimer === undefined) scheduleNotes();
     },
     randomize() {
@@ -111,8 +133,11 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
       if (replay) startSong(audio.currentTime + 0.015, 1.2, { manual: true, replay });
     },
     openLink() {
-      // If autoplay is blocked, setPlaying will read the link on the first tap.
-      const replay = scene && trackHistory?.changedLink();
+      if (!scene) {
+        recipe = trackHistory?.fromURL() ?? recipe;
+        return;
+      }
+      const replay = trackHistory?.changedLink();
       if (replay) startSong(audio.currentTime + 0.015, 1.2, { manual: true, replay });
     }
   };

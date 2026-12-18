@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101110">
   <title>Pocket Drone — Procedural Audio Console</title>
-  <link rel="stylesheet" href="preview.css?v=3">
+  <link rel="stylesheet" href="preview.css?v=4">
 </head>
 <body>
   <main class="shell">
@@ -30,12 +30,53 @@
         <div id="level-meter" class="level-meter" role="meter" aria-label="Output level"
           aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60" aria-valuetext="Silent"></div>
       </div>
-      <dl class="scene">
-        <div><dt>BPM</dt><dd id="scene-tempo">—</dd></div>
-        <div><dt>Meter</dt><dd id="scene-meter">—</dd></div>
-        <div><dt>Key &amp; scale</dt><dd><span id="scene-key">—</span><small id="scene-scale"></small></dd></div>
-      </dl>
+      <button class="scene" id="edit-song" type="button" aria-haspopup="dialog" aria-controls="song-editor">
+        <span class="visually-hidden">Edit song settings</span>
+        <span class="readout"><small>BPM</small><span id="scene-tempo">—</span></span>
+        <span class="readout"><small>Meter</small><span id="scene-meter">—</span></span>
+        <span class="readout"><small>Key</small><span id="scene-key">—</span></span>
+        <span class="readout"><small>Scale</small><span id="scene-scale">—</span></span>
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="currentColor">
+          <path d="M0 2h4V0h4v2h10v2H8v2H4V4H0zm0 6h10V6h4v2h4v2h-4v2h-4v-2H0zm0 6h5v-2h4v2h9v2H9v2H5v-2H0z"/>
+        </svg>
+      </button>
     </div>
+    <dialog id="song-editor" aria-labelledby="editor-title" aria-describedby="editor-hint" closedby="any">
+      <form method="dialog">
+        <header>
+          <h1 id="editor-title">Song settings</h1>
+          <button id="close-editor" type="button" aria-label="Close without applying">
+            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor">
+              <path d="M0 0h3v2h2v2h4V2h2V0h3v3h-2v2h-2v4h2v2h2v3h-3v-2H9v-2H5v2H3v2H0v-3h2V9h2V5H2V3H0z"/>
+            </svg>
+          </button>
+        </header>
+        <p id="editor-hint">Fixed values carry over to new songs.</p>
+        <fieldset data-setting="bpm">
+          <legend><label for="edit-bpm">Tempo <span id="tempo-bounds"></span></label></legend>
+          <div class="tempo-control">
+            <input type="number" id="edit-bpm" name="bpm" inputmode="numeric" step="1" required>
+            <input type="range" id="tempo-slider" name="slider" step="1" aria-label="Tempo slider in BPM" autofocus>
+          </div>
+        </fieldset>
+        <fieldset data-setting="meter">
+          <legend>Time signature</legend>
+          <div id="meter-choices" class="choices"></div>
+        </fieldset>
+        <fieldset data-setting="key">
+          <legend>Key</legend>
+          <div id="key-choices" class="choices"></div>
+        </fieldset>
+        <fieldset data-setting="scale">
+          <legend><label for="edit-scale">Scale</label></legend>
+          <select id="edit-scale" name="scale"></select>
+        </fieldset>
+        <footer>
+          <button type="button" id="all-auto">Reset to auto</button>
+          <button type="submit" class="play" id="apply-song">Apply</button>
+        </footer>
+      </form>
+    </dialog>
   </main>
 <script src="signal-city.js?v=9"></script>
 <script src="signal-weather.js?v=2"></script>
@@ -46,9 +87,10 @@
 <script src="signal-moon.js"></script>
 <script src="signal-flock.js"></script>
 <script src="visualizer.js?v=6"></script>
-<script src="synth.js?v=18"></script>
-<script src="song-player.js?v=5"></script>
-<script src="track-history.js?v=3"></script>
+<script src="synth.js?v=19"></script>
+<script src="song-player.js?v=6"></script>
+<script src="track-history.js?v=4"></script>
+<script src="song-editor.js?v=1"></script>
 <script src="media-keys.js?v=1"></script>
 <script>
 const audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -65,18 +107,17 @@ const status = document.querySelector('#status');
 const player = createSongPlayer(audio, analyser, {
   ...monitor,
   setScene(scene, startsAt, manual, savedLandscape) {
-    updateSceneDisplay(scene);
+    refreshSettings();
+    updateMediaMetadata(scene);
+    monitor.setWord(null);
     return monitor.setScene(scene, startsAt, manual, savedLandscape);
   }
 }, new URLSearchParams(location.search).get('voices'), createTrackHistory());
+const refreshSettings = setupSongEditor(player, requestPlayback);
 let playbackRequested = false;
 let suspending;
 
-function updateSceneDisplay(scene) {
-  document.querySelector('#scene-tempo').textContent = scene.bpm;
-  document.querySelector('#scene-meter').textContent = `${scene.meter.numerator}/${scene.meter.denominator}`;
-  document.querySelector('#scene-key').textContent = names[scene.tonic % 12];
-  document.querySelector('#scene-scale').textContent = scene.scale.name;
+function updateMediaMetadata(scene) {
   if (navigator.mediaSession && window.MediaMetadata) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: `${names[scene.tonic % 12]} ${scene.scale.name} · ${scene.bpm} BPM · ${scene.meter.numerator}/${scene.meter.denominator}`,
@@ -150,7 +191,7 @@ function updatePlaybackControls() {
 }
 
 function startOnInteraction(event) {
-  if (event.defaultPrevented || player.hasScene || event.target.closest?.('.controls')) return;
+  if (event.defaultPrevented || player.hasScene || event.target.closest?.('.controls, dialog')) return;
   if (event.type === 'keydown' && (event.repeat || event.key === 'Tab' || event.key === 'Escape' ||
     event.ctrlKey || event.metaKey || event.altKey)) return;
   requestPlayback(event);
@@ -191,7 +232,10 @@ randomizeButton.addEventListener('click', () => {
 
 document.addEventListener('click', startOnInteraction);
 document.addEventListener('keydown', startOnInteraction);
-window.addEventListener('hashchange', () => player.openLink());
+window.addEventListener('hashchange', () => {
+  player.openLink();
+  if (!player.hasScene) refreshSettings();
+});
 requestPlayback();
 </script>
 </body>

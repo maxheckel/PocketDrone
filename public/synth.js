@@ -1,3 +1,4 @@
+const minBpm = 48, maxBpm = 240;
 const scaleOptions = [
   { name: 'Major pentatonic', notes: [0, 2, 4, 7, 9] },
   { name: 'Minor pentatonic', notes: [0, 3, 5, 7, 10] },
@@ -745,13 +746,24 @@ function articulation(random, style, bass) {
   };
 }
 
-function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.random) {
-  const bpm = 48 + Math.floor(random() * (240 - 48 + 1));
-  const tonic = 36 + Math.floor(random() * 12);
-  const scaleChoices = scaleOptions.filter(option => option !== previous?.scale);
-  const scale = scaleChoices[Math.floor(random() * scaleChoices.length)];
-  const meterChoices = timeSignatures.filter(option => option !== previous?.meter);
-  const meter = meterChoices[Math.floor(random() * meterChoices.length)];
+// Always draw all four defaults, even when some are fixed. Editing one field
+// then leaves the other choices and the starting point of the score intact.
+function randomSongSettings(previous, random) {
+  const pick = (options, last) => options.indexOf(choose(random, options.filter(option => option !== last)));
+  return {
+    bpm: minBpm + Math.floor(random() * (maxBpm - minBpm + 1)),
+    key: Math.floor(random() * names.length),
+    scale: pick(scaleOptions, previous?.scale),
+    meter: pick(timeSignatures, previous?.meter)
+  };
+}
+
+function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.random, fixed) {
+  const settings = { ...randomSongSettings(previous, random), ...fixed };
+  const bpm = settings.bpm;
+  const tonic = 36 + settings.key;
+  const scale = scaleOptions[settings.scale];
+  const meter = timeSignatures[settings.meter];
   const stepsPerBar = meter.numerator * 8 / meter.denominator;
   const drone = randomDrone(random, bpm, scale, tonic, previous?.drone[0], stepsPerBar * 30 / bpm);
   const leadShape = chooseTone(random, waveformNames, previous?.leadShape, drone[0].shape);
