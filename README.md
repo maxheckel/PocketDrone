@@ -62,11 +62,17 @@ The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word 
 
 Open `public/index.html` in your browser. For Laravel Forge, use an HTML site with `/public` as the web directory.
 
+The web player is the test bed for the next version of the music. It generates the score and sound locally, with no samples or music service. The hardware players still use their existing arrangements and instruments.
+
+In `public/web-score.js`, each song gets a new chord progression and three to five four-bar motifs. Listen for a theme, a second instrument answering it, and later passes where the bass takes the tune. Automatic selection favors moderate tempos, familiar scales and 4/4, while all 12 keys, 17 scales, five meters and the full tempo range remain available. Each song lasts 5–15 minutes. The last phrase returns to the theme, and a held note connects the songs without two drum patterns playing over each other.
+
+`public/performance.js` plays that score with synthesized strings, keys, reeds and percussion. The accompaniment can pick individual notes, strum chords or sustain organ tones. The players vary their timing and attack around a shared beat. The drums stay dry.
+
 Click the song values or the sliders icon in the bottom bar to edit the music. Type a tempo or drag the slider (48–240 BPM), choose a time signature (3/4, 4/4, 5/4, 6/8 or 7/8), tap a piano key, and pick a scale. The dots on the keyboard show the notes in that scale. Applying new values restarts the arrangement with the same seed and landscape. A paused player stays paused.
 
 Changing a value sets it to **Fixed**. To keep a value you already like without restarting the song, tap **Auto** beside it and then **Apply**. **Randomize** and automatic song changes keep fixed choices and generate everything else. Tap **Fixed** to return one value to its original generated choice, or **Reset to auto** for all four, then apply. Shared links and track history include the fixed choices.
 
-To share a song, copy the full web address while it plays. The `#song=` part recreates the track from the beginning, including the instruments, arrangement, lyrics, effects, length, and landscape. Older `#song=1.` links still open with the original seeds and landscape, but the new composer can play a different arrangement. A listener may need to press **Play**. Each listener gets a new random song when it ends. **Randomize** and track changes update the address automatically. If you opened a local HTML file, use the hosted site's address with the same `#song=` suffix to share it with someone else.
+To share a song, copy the full web address while it plays. The `#song=` part recreates the track from the beginning, including the instruments, arrangement, lyrics, effects, length, and landscape. Both listeners need the same version of the composer to hear the same arrangement. Older links still open with the original seeds and landscape. A listener may need to press **Play**. Each listener gets a new random song when it ends. **Randomize** and track changes update the address automatically. If you opened a local HTML file, use the hosted site's address with the same `#song=` suffix to share it with someone else.
 
 Use your keyboard's **Play/Pause** key to pause or resume, **Next Track** to generate a new song, and **Previous Track** to restart the preceding song with its original landscape. You can go back up to 20 tracks, including automatic song changes. History stays in this tab and survives reloads when session storage is available. Skipping while paused keeps playback paused.
 
@@ -76,7 +82,7 @@ The web and Pi 5 players share 20 procedurally drawn landscapes. They include a 
 
 ## Raspberry Pi 5 and Pirate Audio PIM483
 
-The native player in `pi5/` uses the same procedural synth and landscape code as the web preview. It runs offline and sends music to the PIM483 line output. The LCD shows the artwork, key, BPM, meter, and scale. Use **A** to randomize and **B** to pause or resume. **X/Y** adjust the active output's system volume in 5-point steps, and the LCD shows that volume. The player starts with the output's saved system volume.
+The native player in `pi5/` shares the web preview's playback clock, synth core and landscape code. It runs offline and sends music to the PIM483 line output. The LCD shows the artwork, key, BPM, meter, and scale. Use **A** to randomize and **B** to pause or resume. **X/Y** adjust the active output's system volume in 5-point steps, and the LCD shows that volume. The player starts with the output's saved system volume.
 
 Hold **B** for two seconds to open Bluetooth audio. Put the headphones into pairing mode, browse with **X/Y**, and press **A** to connect. Choose **Wired · PIM483** to return to the line output. Bluetooth playback uses the Pi's built-in radio with BlueZ and PipeWire.
 
@@ -86,7 +92,14 @@ Enable `dtparam=spi=on`, `dtoverlay=hifiberry-dac`, and `gpio=25=op,dh` in the P
 
 Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. The lead climbs an octave around 7 seconds and another around 11 seconds. The bass takes the hook at 16 seconds. Listen for the lead returning to its opening octave around 43 seconds. Keep the seed and switch between `--voices presets` and `--voices generated` to hear the same performance with different instruments. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
 
-Run `node scripts/check-groove.cjs` to check 500 songs across the browser and Pi composer. Run `node scripts/check-track-history.cjs` to verify shared links, automatic changes and replay in a fresh tab. Run `python3 -B scripts/check-preview.py` to check the instrumental arrangement at every tempo from 48 through 240 BPM. Run `node scripts/check-shore.cjs` to check boat movement, reflections, waves and firefly frequency. These checks run without audio hardware.
+## Checks without audio hardware
+
+- Run `node scripts/check-web-music.cjs` to check the web score across all key, scale and meter combinations and 500 random songs.
+- Open `scripts/check-web-audio.html` in a desktop browser to render eleven minutes offline and check transitions, source cleanup, clipping and gaps.
+- Run `node scripts/check-track-history.cjs` to verify shared links, automatic changes and replay in a fresh tab.
+- Run `node scripts/check-groove.cjs` to check 500 songs from the Pi composer.
+- Run `python3 -B scripts/check-preview.py` to check the instrumental arrangement at every tempo from 48 through 240 BPM.
+- Run `node scripts/check-shore.cjs` to check boat movement, reflections, waves and firefly frequency.
 
 ## Bluetooth headphones
 

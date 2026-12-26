@@ -1,4 +1,5 @@
-function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHistory) {
+function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHistory,
+  composer = { randomSongSettings, randomScene, createSynth }) {
   const autoFadeSeconds = 7;
   let scene;
   let playbackRequested = false;
@@ -37,16 +38,19 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     const automatic = Boolean(fadingTrack && !manual);
     recipe = replay ?? trackHistory?.generate(scene, voiceMode, automatic, recipe?.fixed);
     const compose = recipe ? cityRandom(recipe.scoreSeed) : Math.random;
-    scene = randomScene(recipe ? recipe.previous : scene, beatAt, recipe?.voiceMode ?? voiceMode, compose, recipe?.fixed);
+    scene = composer.randomScene(recipe ? recipe.previous : scene, beatAt, recipe?.voiceMode ?? voiceMode, compose, recipe?.fixed);
     // Replay the same first lyric timing even without the original crossfade.
     if (recipe?.automatic ?? automatic) {
       scene.nextWordAt = Math.max(scene.nextWordAt, beatAt + autoFadeSeconds + 1.5);
     }
+    // Let the old web band play its last chord and leave the beat to the new
+    // song. A manual skip simply lets the notes already in flight decay.
+    if (automatic) fadingTrack.synth.finish?.(fadingTrack.scene, startsAt, scene);
     const output = audio.createGain();
     output.gain.value = 0;
     output.connect(analyser);
     const track = { scene, output };
-    track.synth = createSynth(audio, output, {
+    track.synth = composer.createSynth(audio, output, {
       queueBeat(...event) { if (track === currentTrack) monitor.queueBeat(...event); },
       setWord(...event) { if (track === currentTrack) monitor.setWord(...event); }
     }, recipe ? cityRandom(recipe.performanceSeed) : undefined);
@@ -56,10 +60,13 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
 
     const firstPassSteps = scene.song.sections.reduce((steps, section) => steps + section.motif.length, 0);
     const secondsPerBar = scene.stepsPerBar * 30 / scene.bpm;
-    const earliestBar = Math.max(firstPassSteps / scene.stepsPerBar, Math.ceil(300 / secondsPerBar));
-    const latestBar = Math.floor(900 / secondsPerBar);
-    const bars = earliestBar + Math.floor(scene.lengthRoll * (latestBar - earliestBar + 1));
-    automaticChangeAt = scene.nextBeatAt + bars * secondsPerBar;
+    const bars = composer.phraseBars ?? 1;
+    const phraseLength = bars * secondsPerBar;
+    const firstPass = firstPassSteps / (scene.stepsPerBar * bars);
+    const earliest = Math.max(Math.ceil(firstPass), Math.ceil(300 / phraseLength));
+    const latest = Math.floor(900 / phraseLength);
+    const phrases = earliest + Math.floor(scene.lengthRoll * (latest - earliest + 1));
+    automaticChangeAt = scene.nextBeatAt + phrases * phraseLength;
     const landscape = monitor.setScene(scene, startsAt, manual, recipe?.landscape);
     if (recipe) {
       recipe.landscape = landscape;
@@ -80,7 +87,14 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
       scene.nextWordAt += delay;
       automaticChangeAt += delay;
     }
-    if (ahead >= automaticChangeAt - 0.001) {
+    if (currentTrack.synth.finish) {
+      // A late timer may span both the last swung eighth and the downbeat.
+      // Schedule up to the phrase boundary, never the next repetition.
+      if (ahead >= automaticChangeAt) {
+        currentTrack.synth.schedule(scene, automaticChangeAt - 0.000001, true, automaticChangeAt);
+        startSong(Math.max(now, automaticChangeAt), autoFadeSeconds, { leadIn: 0 });
+      }
+    } else if (ahead >= automaticChangeAt - 0.001) {
       const toDownbeat = (scene.stepsPerBar - scene.song.step % scene.stepsPerBar) % scene.stepsPerBar;
       const downbeat = scene.nextBeatAt + toDownbeat * 30 / scene.bpm;
       if (downbeat >= automaticChangeAt - 0.001 && downbeat <= ahead) {
@@ -89,11 +103,11 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     }
     if (fadingTrack) {
       if (now >= fadingTrack.fade.end) fadingTrack = undefined;
-      else if (fadingTrack.scene.nextBeatAt >= now - 0.25) {
+      else if (!fadingTrack.synth.finish && fadingTrack.scene.nextBeatAt >= now - 0.25) {
         fadingTrack.synth.schedule(fadingTrack.scene, Math.min(ahead, fadingTrack.fade.end), false);
       }
     }
-    currentTrack.synth.schedule(scene, ahead);
+    currentTrack.synth.schedule(scene, ahead, true, automaticChangeAt);
     noteTimer = setTimeout(scheduleNotes, 40);
   }
 
@@ -101,7 +115,7 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
     get hasScene() { return Boolean(scene); },
     get settings() {
       if (!recipe) return;
-      return { defaults: randomSongSettings(recipe.previous, cityRandom(recipe.scoreSeed)), fixed: { ...recipe.fixed } };
+      return { defaults: composer.randomSongSettings(recipe.previous, cityRandom(recipe.scoreSeed)), fixed: { ...recipe.fixed } };
     },
     applySettings(fixed) {
       if (!recipe || !validSongSettings(fixed)) return;

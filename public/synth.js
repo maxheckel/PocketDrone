@@ -328,10 +328,15 @@ const lyricTemplates = [
   ['the', ['sky', 'shore', 'lake', 'horizon'], 'is', 'still', 'at', ['dusk', 'midnight', 'moonrise', 'daybreak']]
 ];
 
-function randomLyric(random = Math.random) {
+function randomLyric(random = Math.random, recent) {
   const pick = list => list[Math.floor(random() * list.length)];
   if (random() < 0.16) return [pick(wordBank)];
-  return pick(lyricTemplates).map(slot => sentenceWords.get(Array.isArray(slot) ? pick(slot) : slot));
+  const line = pick(recent ? lyricTemplates.filter(template => !recent.includes(template)) : lyricTemplates);
+  if (recent) {
+    recent.push(line);
+    if (recent.length > 6) recent.shift();
+  }
+  return line.map(slot => sentenceWords.get(Array.isArray(slot) ? pick(slot) : slot));
 }
 
 const vowelFormants = {
@@ -758,8 +763,19 @@ function randomSongSettings(previous, random) {
   };
 }
 
-function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.random, fixed) {
-  const settings = { ...randomSongSettings(previous, random), ...fixed };
+function writeMotifs(random, { scale, meter, bpm, stepsPerBar, groove, count, rhythm, leadShape, answer }) {
+  const starts = scale.notes.map((_, degree) => degree).slice(1);
+  return Array.from({ length: count }, (_, index) => {
+    const start = index === 0 ? 0 : starts.splice(Math.floor(random() * starts.length), 1)[0];
+    const shape = index === 1 || (index > 0 && random() < 0.4) ? answer : leadShape;
+    // A second instrument learns the theme's rhythm with a new set of pitches.
+    const beats = index < 2 || random() < 0.35 ? rhythm : hookRhythm(random, meter, stepsPerBar, groove, bpm);
+    return randomMotif(random, start, scale, meter, stepsPerBar, bpm, groove, shape, beats);
+  });
+}
+
+function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.random, fixed, score) {
+  const settings = { ...(score?.settings ?? randomSongSettings)(previous, random), ...fixed };
   const bpm = settings.bpm;
   const tonic = 36 + settings.key;
   const scale = scaleOptions[settings.scale];
@@ -770,16 +786,10 @@ function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.ra
   const answer = chooseTone(random, waveformNames, leadShape, drone[0].shape);
   const bassShape = chooseTone(random, bassShapes, previous?.bass.shape, leadShape, answer, drone[0].shape);
   const groove = randomGroove(random, meter, stepsPerBar, bpm);
-  const starts = scale.notes.map((_, degree) => degree).slice(1);
   const count = 3 + Math.floor(random() * 3);
   const rhythm = hookRhythm(random, meter, stepsPerBar, groove, bpm);
-  const motifs = Array.from({ length: count }, (_, index) => {
-    const start = index === 0 ? 0 : starts.splice(Math.floor(random() * starts.length), 1)[0];
-    const shape = index === 1 || (index > 0 && random() < 0.4) ? answer : leadShape;
-    // A second instrument learns the theme's rhythm with a new set of pitches.
-    const beats = index < 2 || random() < 0.35 ? rhythm : hookRhythm(random, meter, stepsPerBar, groove, bpm);
-    return randomMotif(random, start, scale, meter, stepsPerBar, bpm, groove, shape, beats);
-  });
+  const motifs = (score?.write ?? writeMotifs)(random,
+    { tonic, scale, meter, bpm, stepsPerBar, groove, count, rhythm, leadShape, answer });
   const octave = choose(random, [0, 1, 1, 2, 2, 3].filter(value => value !== previous?.song.octave));
   const padShape = choose(random, padShapes);
   groove.highBass = octave > 0 && random() < 0.5;
@@ -795,9 +805,9 @@ function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.ra
     pad: { shapes: [padShape, choose(random, padShapes.filter(shape => shape !== padShape))], octave: choose(random, [0, 12, 12, 24]),
       chance: 0.20 + random() * 0.45 },
     echo: { time: choose(random, [0.5, 0.75, 1]), level: 0.075 + random() * 0.10 },
-    song: { groove, clock: 0, motifs, octave, sections: arrangeMotifs(motifs, octave, scale, groove, random), section: 0, step: 0 },
+    song: { groove, clock: 0, motifs, octave, sections: (score?.arrange ?? arrangeMotifs)(motifs, octave, scale, groove, random), section: 0, step: 0 },
     drumSet: randomDrumSet(random),
-    swing: meter.denominator === 4 ? 0.05 + random() * 0.06 : 0,
+    swing: groove.swing ?? (meter.denominator === 4 ? 0.05 + random() * 0.06 : 0),
     nextBeatAt,
     nextWordAt: nextBeatAt + 6 + random() * 14,
     generated: generatedVoices(voiceMode, random, lead.style, bass.style),
@@ -898,7 +908,7 @@ function whenSourceEnds(source, cleanup) {
 }
 
 // Keep the cost independent of the length of the tail, including during crossfades.
-function createSpace(audio, output) {
+function createSpace(audio, output, diffuse) {
   const input = audio.createGain();
   const feedback = [];
   const delay = audio.createGain(), room = audio.createGain();
@@ -924,14 +934,54 @@ function createSpace(audio, output) {
     wet.connect(stereo);
     stereo.connect(output);
   }
+  // Four unequal delays exchange energy instead of repeating one short echo.
+  // This orthogonal mix needs only adds and a half-scale shift on a device.
+  function chamber() {
+    const lines = [0.0271, 0.0347, 0.0421, 0.0509].map((seconds, i) => {
+      const line = audio.createDelay(0.06);
+      const damp = audio.createBiquadFilter();
+      const out = audio.createStereoPanner();
+      const level = audio.createGain();
+      line.delayTime.value = seconds;
+      damp.frequency.value = 3800 - 310 * i;
+      damp.Q.value = -4;
+      out.pan.value = [-0.88, 0.74, 0.32, -0.41][i];
+      level.gain.value = 0.135;
+      input.connect(line);
+      room.connect(line);
+      line.connect(damp);
+      damp.connect(level);
+      level.connect(out);
+      out.connect(output);
+      return { line, damp };
+    });
+    lines.forEach(({ damp }, i) => {
+      const distribute = audio.createGain();
+      distribute.gain.value = 0.40;
+      damp.connect(distribute);
+      feedback.push(distribute);
+      lines.forEach(({ line }, j) => {
+        if (i !== j) distribute.connect(line);
+        else {
+          const invert = audio.createGain();
+          invert.gain.value = -1;
+          distribute.connect(invert);
+          invert.connect(line);
+        }
+      });
+    });
+  }
   return {
     input, delay, room,
     start(bpm, echo) {
       const beat = (bpm < 80 ? 30 : 60) / bpm;
       reflection(delay, beat * echo.time, -0.69, echo.level, 0.20, 2400);
       reflection(delay, beat * 1.25, 0.69, echo.level, 0.20, 2100);
-      reflection(room, 0.043, -0.46, 0.105, 0.40, 3100);
-      reflection(room, 0.067, 0.46, 0.105, 0.38, 2700);
+      if (diffuse) chamber();
+      else {
+        reflection(room, 0.043, -0.46, 0.105, 0.40, 3100);
+        reflection(room, 0.067, 0.46, 0.105, 0.38, 2700);
+      }
     },
     stop() {
       input.disconnect();
@@ -944,7 +994,7 @@ function createSpace(audio, output) {
 
 // One rack per song. Schedule whole phrases on the music clock so pause and
 // crossfades work without a wall-clock timer or a new graph for every bar.
-function createBarEffects(audio, output, space, random = Math.random) {
+function createBarEffects(audio, output, space, random = Math.random, intensity = 1) {
   const input = audio.createGain();
   const dry = audio.createGain();
   input.connect(dry);
@@ -980,7 +1030,7 @@ function createBarEffects(audio, output, space, random = Math.random) {
     const bars = choose([1, 2]);
     nextBar += bars + 2 + Math.floor(random() * 4);
     const duration = bars * scene.stepsPerBar * 30 / scene.bpm;
-    const depth = 0.45 + 0.25 * random();
+    const depth = (0.45 + 0.25 * random()) * intensity;
     const cycles = kind === 'wah' ? bars * choose([1, 2, scene.meter.pulses.length]) : 1;
     const reverse = random() < 0.5;
     function ramp(param, base, amount) {
@@ -1012,15 +1062,15 @@ function createBarEffects(audio, output, space, random = Math.random) {
 // Presets can be reused across randomizations in the same AudioContext.
 const presetBanks = new WeakMap();
 
-function createSynth(audio, mixOutput, monitor, random = Math.random) {
+function createSynth(audio, mixOutput, monitor, random = Math.random, makeBand) {
   const wave = partials => audio.createPeriodicWave(new Float32Array(partials.length + 1), new Float32Array([0, ...partials]));
   if (!presetBanks.has(audio)) {
     presetBanks.set(audio, Object.fromEntries(Object.entries(harmonics).map(([name, partials]) => [name, wave(partials)])));
   }
   const timbres = presetBanks.get(audio);
   const custom = new Map();
-  const space = createSpace(audio, mixOutput);
-  const effects = createBarEffects(audio, mixOutput, space, random);
+  const space = createSpace(audio, mixOutput, Boolean(makeBand));
+  const effects = createBarEffects(audio, mixOutput, space, random, makeBand ? 0.35 : 1);
   // Below C2, bring out two quiet octaves for small speakers. Cosines keep
   // them audible even when a generated sine partial has the opposite sign.
   const bassSupport = audio.createPeriodicWave(new Float32Array([0, 0, 4, 0, 3]), new Float32Array(5));
@@ -1052,55 +1102,64 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     return source;
   }
 
+  // The web prototype supplies its own players. The Pi keeps its original
+  // voices and score, with both versions sharing one transport and lyric clock.
+  const band = makeBand?.(audio, { mixOutput, effects, space, drumOutput, random, noiseSource, wave });
+  const recentLyrics = band ? [] : undefined;
   let singerWave;
   function singLyric(scene, when, beatLength) {
     const { singer } = scene;
     singerWave ??= wave(singerPartials(singer));
-    const formantScale = 0.79 + 0.42 * singer.formant;
+    const formantScale = band ? 0.90 + 0.24 * singer.formant : 0.79 + 0.42 * singer.formant;
     const bands = [1.05 - 0.20 * singer.brightness, 0.62 + 0.52 * singer.brightness, 0.20 + 0.46 * singer.brightness];
     // The brightest waves lose some low harmonics to peak normalization.
     const toneLevel = (1 - 0.26 * singer.breath) * (1 + 0.8 * Math.max(0, singer.brightness - 0.65));
     const vibratoHz = 4.1 + 2.3 * singer.rate;
     const slideSeconds = 0.015 + 0.19 * singer.glide;
-    const words = randomLyric(random);
-    const pitches = lyricPitches(scene, words.length, random);
+    const words = randomLyric(random, recentLyrics);
+    const stepsPerBeat = words.length >= 4 ? 12 : 8;
+    const stepLength = beatLength * (scene.bpm >= 168 ? 2 : 1) / stepsPerBeat;
+    const offsets = [];
+    let elapsedSteps = 0;
     const sounds = words.flatMap((entry, wordIndex) => {
       const stress = entry.light ? -1 : entry.stressedVowel ?? entry.phonemes.findIndex(phoneme => vowelFormants[phoneme]);
-      const phonemes = entry.phonemes.map((phoneme, index) => ({
-        phoneme, index, stressed: stress === index, light: entry.light, closing: wordIndex === words.length - 1,
-        pitch: pitches[wordIndex], previousPitch: pitches[wordIndex - 1]
-      }));
+      const closing = wordIndex === words.length - 1;
+      if (wordIndex) elapsedSteps += band ? 1 : 2;
+      const phonemes = entry.phonemes.map((phoneme, index) => {
+        const stressed = stress === index;
+        const held = (closing ? 12 : 8) + (band ? 2 : 0);
+        const steps = vowelFormants[phoneme] ? (stressed ? held : entry.light ? 2 : 4)
+          : stopFrequencies[phoneme] ? 1 : phoneme === 'h' ? 2 : 3;
+        const offset = elapsedSteps * stepLength;
+        const duration = steps * stepLength;
+        if (stressed || index === 0) offsets[wordIndex] = offset + duration / 2;
+        elapsedSteps += steps;
+        return { phoneme, index, stressed, light: entry.light, wordIndex, offset, duration };
+      });
       return wordIndex ? [{}, ...phonemes] : phonemes;
     });
+    const pitches = band ? band.sing(scene, offsets) : lyricPitches(scene, words.length, random);
     const lyricGain = audio.createGain();
-    lyricGain.gain.value = 0.21;
-    lyricGain.connect(mixOutput);
+    lyricGain.gain.value = band ? 0.115 : 0.21;
+    lyricGain.connect(band?.vocal ?? mixOutput);
     lyricGain.connect(ambience);
     const voicePresence = audio.createBiquadFilter();
     voicePresence.type = 'peaking';
     voicePresence.frequency.value = 1700;
     voicePresence.Q.value = 1;
-    voicePresence.gain.value = 1.5;
+    voicePresence.gain.value = band ? -1.5 : 1.5;
     voicePresence.connect(lyricGain);
     // Hold the important vowels while keeping the consonants on the beat grid.
-    const stepsPerBeat = words.length >= 4 ? 12 : 8;
-    const stepLength = beatLength * (scene.bpm >= 168 ? 2 : 1) / stepsPerBeat;
-    let elapsedSteps = 0;
-    for (const [soundIndex, { phoneme, index, stressed, light, closing, pitch, previousPitch }] of sounds.entries()) {
-      if (!phoneme) {
-        elapsedSteps += 2;
-        continue;
-      }
+    for (const [soundIndex, { phoneme, index, stressed, light, wordIndex, offset, duration }] of sounds.entries()) {
+      if (!phoneme) continue;
+      const pitch = pitches[wordIndex], previousPitch = pitches[wordIndex - 1];
       const vowel = vowelFormants[phoneme];
       const formants = vowel || consonantFormants[phoneme];
       const breath = phoneme === 'h';
       const buzz = phoneme === 'z' || phoneme === 'dh';
       const fricative = ['f', 's', 'sh', 'th', 'dh', 'z'].includes(phoneme);
       const stopFrequency = stopFrequencies[phoneme];
-      const phonemeSteps = vowel ? (stressed ? (closing ? 12 : 8) : light ? 2 : 4) : (stopFrequency ? 1 : breath ? 2 : 3);
-      const at = when + elapsedSteps * stepLength;
-      const duration = phonemeSteps * stepLength;
-      elapsedSteps += phonemeSteps;
+      const at = when + offset;
 
       const source = formants ? audio.createOscillator() : noiseSource();
       const envelope = audio.createGain();
@@ -1126,14 +1185,15 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
       const endAt = at + duration - (initial ? 0 : skip);
       const sounding = endAt - onsetAt;
       if (vowel && stressed) {
-        const start = previousPitch ?? pitch * (1 - 0.042 * singer.glide);
+        let start = previousPitch ?? pitch * (1 - 0.042 * singer.glide);
+        if (band) start = pitch + 0.38 * (start - pitch);
         const points = Math.ceil(duration * 100);
         const curve = Float32Array.from({ length: points + 1 }, (_, sample) => {
           const time = sample * duration / points;
           const glide = Math.max(0, 1 - time / Math.min(slideSeconds, duration * 0.4)) ** 2;
           const center = pitch + (start - pitch) * glide;
           const vibrato = Math.min(1, Math.max(0, (time - 0.045) / 0.1)) * Math.sin(time * vibratoHz * Math.PI * 2);
-          return center * (1 + 0.023 * singer.vibrato * vibrato);
+          return center * (1 + (band ? 0.012 : 0.023) * singer.vibrato * vibrato);
         });
         source.frequency.setValueCurveAtTime(curve, at, duration);
       }
@@ -1147,30 +1207,41 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
         // Air passes through the same mouth as the pitched source. Keep
         // the noise inside the vowel envelope, including on long notes.
         const air = audio.createGain();
-        air.gain.value = 0.76 * singer.breath;
+        air.gain.value = band ? 0.16 + 0.29 * singer.breath : 0.76 * singer.breath;
         const tone = audio.createGain();
         tone.gain.value = toneLevel;
         source.connect(tone);
+        if (band && vowel) {
+          // Keep some fundamental under the narrow vowel resonances.
+          const chest = audio.createBiquadFilter();
+          chest.frequency.value = 330;
+          chest.Q.value = -6;
+          const level = audio.createGain();
+          level.gain.value = 0.33;
+          source.connect(chest);
+          chest.connect(level);
+          level.connect(envelope);
+        }
         const noise = noiseSource();
         noise.loop = true;
         noise.connect(air);
         noise.start(onsetAt, (onsetAt - when) % 1);
         noise.stop(endAt);
-        formants.forEach((center, band) => {
+        formants.forEach((center, formant) => {
           const filter = audio.createBiquadFilter();
           const bandGain = audio.createGain();
           filter.type = 'bandpass';
           filter.frequency.setValueAtTime(center * formantScale, at);
           if (!vowel && nextVowel) {
             const blend = 0.45 + singer.softness * 0.4;
-            filter.frequency.linearRampToValueAtTime((center + (nextVowel[band] - center) * blend) * formantScale, endAt);
+            filter.frequency.linearRampToValueAtTime((center + (nextVowel[formant] - center) * blend) * formantScale, endAt);
           }
           if (phoneme === 'eye') {
             filter.frequency.setValueAtTime(center * formantScale, at + duration * 0.35);
-            filter.frequency.linearRampToValueAtTime(vowelFormants.ih[band] * formantScale, at + duration * 0.9);
+            filter.frequency.linearRampToValueAtTime(vowelFormants.ih[formant] * formantScale, at + duration * 0.9);
           }
-          filter.Q.value = vowel ? [4, 5, 4][band] : 2.5;
-          bandGain.gain.value = bands[band];
+          filter.Q.value = vowel ? [4, 5, 4][formant] : 2.5;
+          bandGain.gain.value = bands[formant];
           tone.connect(filter);
           air.connect(filter);
           filter.connect(bandGain);
@@ -1215,18 +1286,19 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     // Compile each spectrum once per track. Other instruments can use the same
     // preset names without inheriting a lead or bass override.
     const { lead, bass, generated } = scene;
-    if (generated.lead) {
+    band?.start(scene);
+    if (!band && generated.lead) {
       const [theme, answer, edge] = generated.lead.map(wave);
       custom.set(lead, { [lead.shape]: theme, [scene.song.motifs[1].shape]: answer, [lead.edge]: edge });
     }
-    if (generated.bass) {
+    if (!band && generated.bass) {
       const [body, edge] = generated.bass.map(wave);
       custom.set(bass, { [bass.shape]: body, [bass.edge]: edge });
     }
     const droneWaves = generated.drone?.map(wave);
     space.start(scene.bpm, scene.echo);
     const output = audio.createGain();
-    output.connect(effects.input);
+    output.connect(band?.drone ?? effects.input);
     const bed = audio.createGain();
     bed.gain.value = 0;
     bed.connect(output);
@@ -1520,6 +1592,11 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     const stepDuration = stepLength * (1 + stepSwing(scene, position));
     if (position === 0) effects.downbeat(when, scene);
     if (pulse) pulseDrone(scene, section, when, position, stepLength);
+    if (band) {
+      const { kick, snare } = band.play(scene, section, when, position, stepDuration, pulse);
+      if (pulse || kick || snare) monitor.queueBeat(when, pulse, kick, snare);
+      return;
+    }
     const hasKick = stripped ? position === 0 : drumPattern.kicks[position];
     const fill = song.step === section.motif.length - 1 && section.energy !== 1;
     const hasSnare = fill || (!stripped && drumPattern.snares[position]);
@@ -1540,7 +1617,7 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
     return position % 2 ? -scene.swing : scene.swing;
   }
 
-  function schedule(scene, endAt, sing = true) {
+  function schedule(scene, endAt, sing = true, changeAt = Infinity) {
     const now = audio.currentTime;
     const { song, scale, stepsPerBar } = scene;
     const beatLength = 60 / scene.bpm;
@@ -1549,7 +1626,9 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
       const position = song.step % stepsPerBar;
       const pulse = scene.meter.pulses.includes(position);
       playBeat(scene, section, scene.nextBeatAt, position, beatLength, pulse);
-      if (sing && pulse && scene.nextBeatAt + 0.000001 >= scene.nextWordAt) {
+      // Let the singer enter on an answer bar between statements of the hook.
+      const entrance = band ? song.step % (stepsPerBar * 2) === stepsPerBar && scene.nextBeatAt + 12 < changeAt : pulse;
+      if (sing && entrance && scene.nextBeatAt + 0.000001 >= scene.nextWordAt) {
         const gapSeconds = 18 + random() * 12;
         // A late timer must still consume the same lyric and performance draws.
         const lyricDuration = singLyric(scene, Math.max(now, scene.nextBeatAt), beatLength);
@@ -1560,12 +1639,20 @@ function createSynth(audio, mixOutput, monitor, random = Math.random) {
         song.step = 0;
         if (++song.section === song.sections.length) {
           song.section = 0;
-          song.sections = arrangeMotifs(song.motifs, song.octave, scale, song.groove, random);
+          const remaining = Math.round((changeAt - scene.nextBeatAt) / (section.motif.length * beatLength / 2));
+          if (!band || remaining > 0) {
+            const arrange = band?.arrange ?? arrangeMotifs;
+            song.sections = arrange(song.motifs, song.octave, scale, song.groove, random, remaining);
+          }
         }
       }
       scene.nextBeatAt += beatLength / 2 * (1 + stepSwing(scene, position));
     }
   }
 
-  return { startDrone, fadeDrone, schedule };
+  function finish(scene, when, next) {
+    drone.bed.gain.setTargetAtTime(0, when, 0.42);
+    band.finish(scene, when, next);
+  }
+  return { startDrone, fadeDrone, schedule, finish: band ? finish : undefined };
 }

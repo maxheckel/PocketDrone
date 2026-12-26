@@ -87,11 +87,13 @@
 <script src="signal-moon.js"></script>
 <script src="signal-flock.js"></script>
 <script src="visualizer.js?v=6"></script>
-<script src="synth.js?v=19"></script>
-<script src="song-player.js?v=6"></script>
+<script src="synth.js?v=21"></script>
+<script src="web-score.js?v=2"></script>
+<script src="performance.js?v=2"></script>
+<script src="song-player.js?v=8"></script>
 <script src="track-history.js?v=4"></script>
 <script src="song-editor.js?v=1"></script>
-<script src="media-keys.js?v=1"></script>
+<script src="media-keys.js?v=2"></script>
 <script>
 const audio = new (window.AudioContext || window.webkitAudioContext)();
 const analyser = audio.createAnalyser();
@@ -112,7 +114,7 @@ const player = createSongPlayer(audio, analyser, {
     monitor.setWord(null);
     return monitor.setScene(scene, startsAt, manual, savedLandscape);
   }
-}, new URLSearchParams(location.search).get('voices'), createTrackHistory());
+}, new URLSearchParams(location.search).get('voices'), createTrackHistory(), webComposer);
 const refreshSettings = setupSongEditor(player, requestPlayback);
 let playbackRequested = false;
 let suspending;

@@ -19,7 +19,11 @@ function createSessionAudio() {
   wav.fill(128, 44);
   const element = new Audio(URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })));
   element.loop = true;
-  element.addEventListener('loadeddata', () => URL.revokeObjectURL(element.src), { once: true });
+  // WebKit reads the loop in ranges, including after loadeddata. Keep this
+  // single URL alive across songs and when restoring from the page cache.
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) URL.revokeObjectURL(element.src);
+  });
   return element;
 }
 

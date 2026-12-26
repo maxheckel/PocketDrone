@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pocket Drone audio check</title>
+<pre id="log">Rendering eleven minutes of stereo audio offline…</pre>
+<script src="../public/signal-city.js"></script>
+<script src="../public/synth.js"></script>
+<script src="../public/web-score.js"></script>
+<script src="../public/performance.js"></script>
+<script src="../public/song-player.js"></script>
+<script>
+// Run this file in a desktop browser. No speakers, server or packages needed.
+const log = line => document.querySelector('#log').textContent += '\n' + line;
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function render() {
+  const rate = 24000, seconds = 660;
+  const context = new OfflineAudioContext(2, rate * seconds, rate);
+  let now = 0, tick, songs = 0, beats = 0, lyrics = 0, pending = 0;
+  // Use real nodes. Only the clock and the scheduler timer advance offline.
+  const audio = new Proxy(context, {
+    get(target, key) {
+      if (key === 'currentTime') return now;
+      if (key === 'state') return 'running';
+      const value = target[key];
+      return typeof value === 'function' ? value.bind(target) : value;
+    }
+  });
+  const history = {
+    fromURL() {},
+    generate(previous, voiceMode, automatic) {
+      const scoreSeed = Math.imul([10, 17, 13][songs], 0x9e3779b1) >>> 0;
+      return { scoreSeed, performanceSeed: scoreSeed ^ 0x4ad06bcd, previous, voiceMode, automatic };
+    },
+    remember() {}
+  };
+  const composer = {
+    ...webComposer,
+    randomScene(...args) {
+      const scene = webComposer.randomScene(...args);
+      scene.lengthRoll = 0; // Shortest whole-phrase duration, still at least five minutes.
+      return scene;
+    }
+  };
+  let previous;
+  const player = createSongPlayer(audio, context.destination, {
+    setScene(scene, at) {
+      if (previous) {
+        const { song, stepsPerBar } = previous.scene;
+        const bars = song.clock / stepsPerBar;
+        check(at - previous.at >= 300 && at - previous.at <= 900.2, 'Song duration out of range');
+        check(bars % composer.phraseBars === 0 && song.sections.at(-1).finale, 'Missed the final phrase');
+      }
+      previous = { scene, at };
+      log('Song ' + (++songs) + ' at ' + at.toFixed(2) + 's, ' + scene.bpm + ' BPM, ' + scene.scale.name);
+    },
+    queueBeat() { beats++; },
+    setWord() { lyrics++; }
+  }, 'mixed', history, composer);
+
+  // Limit scheduled nodes to a few seconds at a time so ended events and
+  // crossfade cleanup can run between chunks as they would during playback.
+  tick = () => player.setPlaying(true);
+  function schedule(end) {
+    const original = window.setTimeout;
+    try {
+      window.setTimeout = fn => { tick = fn; return 1; };
+      for (; now < end; now += 0.04) tick();
+    } finally {
+      window.setTimeout = original;
+    }
+  }
+  const chunk = 4;
+  schedule(chunk);
+  let pause = context.suspend(chunk);
+  const finished = context.startRendering();
+  for (let t = chunk; t < seconds; t += chunk) {
+    await pause;
+    pending = Math.max(pending, sourcesWaitingToEnd.get(context)?.size ?? 0);
+    schedule(t + chunk);
+    if (t + chunk < seconds) pause = context.suspend(t + chunk);
+    await context.resume();
+  }
+  const result = await finished;
+  check(songs === 3 && beats > 0 && lyrics > 0, 'Expected three songs with beats and singing');
+  check(pending < 6, 'Source cleanup fell behind');
+  let peak = 0;
+  for (let ch = 0; ch < result.numberOfChannels; ch++) {
+    const data = result.getChannelData(ch);
+    for (let offset = 0; offset < data.length; offset += 2 * rate) {
+      let power = 0;
+      for (let i = offset; i < offset + 2 * rate; i++) {
+        peak = Math.max(peak, Math.abs(data[i]));
+        power += data[i] * data[i];
+      }
+      check(Number.isFinite(power) && power > 2 * rate * 1e-8, 'Invalid or silent output at ' + offset / rate + 's');
+    }
+  }
+  check(peak < 1, 'Clipping');
+  log('PASS — ' + beats + ' beat events, ' + lyrics + ' lyrics, ' + (20 * Math.log10(peak)).toFixed(1) + ' dBFS peak');
+}
+render().catch(error => { log('FAIL — ' + error.message); throw error; });
+</script>

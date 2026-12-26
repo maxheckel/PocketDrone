@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generated', autoplay = true) {
+function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generated', autoplay = true, web = true) {
   let tick;
   const tracks = [];
   const location = { hash };
@@ -17,14 +17,19 @@ function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generat
     clearTimeout() { tick = undefined; }
   });
   for (const name of ['signal-city', 'signal-weather', 'signal-landscapes', 'signal-horizons',
-    'signal-terrain', 'signal-flock', 'synth', 'track-history', 'song-player']) {
+    'signal-terrain', 'signal-flock', 'synth', 'web-score', 'performance', 'track-history', 'song-player']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../public', name + '.js'), 'utf8'), app);
   }
   vm.runInContext('Math.random = cityRandom(' + seed + ')', app);
 
-  app.createSynth = (audio, output, monitor, random = Math.random) => ({
+  const composer = web ? vm.runInContext('webComposer', app) : undefined;
+  app.createSynth = (audio, output, monitor, random = Math.random, makeBand) => ({
     startDrone(scene) { tracks.push({ scene, firstRoll: random() }); },
     schedule() {},
+    finish: makeBand && ((scene, when, next) => {
+      assert.equal(scene, tracks.at(-1).scene);
+      assert.equal(next.nextBeatAt, when);
+    }),
     fadeDrone() {}
   });
   const audio = {
@@ -46,7 +51,7 @@ function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generat
     }
   };
   const history = app.createTrackHistory();
-  const player = app.createSongPlayer(audio, {}, monitor, voiceMode, history);
+  const player = app.createSongPlayer(audio, {}, monitor, voiceMode, history, composer);
   if (autoplay) player.setPlaying(true);
 
   function finishSong() {
@@ -60,6 +65,7 @@ function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generat
       tick();
       if (scene !== tracks.at(-1).scene) {
         assert(bar * secondsPerBar >= 300);
+        if (web) assert.equal(bar % composer.phraseBars, 0);
         return bar;
       }
     }
@@ -83,7 +89,8 @@ earlier.player.randomize();
 assert.match(earlier.location.hash, /^#song=2\./);
 
 // Pin an automatic change with a low lead, two previous articulations and a delayed vocal entrance.
-const fixture = openTab('#song=2.m1.8910febb.77446852.7251d1003.86ff9f81.07310012');
+const nativeTab = hash => openTab(hash, null, 1, 'mixed', true, false);
+const fixture = nativeTab('#song=2.m1.8910febb.77446852.7251d1003.86ff9f81.07310012');
 const { scene, landscape, firstRoll } = fixture.tracks[0];
 // The added vocalist must not move any of the existing musical or landscape choices.
 const { singer, lengthRoll, ...originalScore } = scene;
@@ -92,7 +99,7 @@ const canonical = JSON.stringify({ scene: originalScore, landscape, firstRoll },
 assert.equal(createHash('sha256').update(canonical).digest('hex'),
   '5faa6bd28825f95fada525226ca8d2dd6d8c00742d3fc8847682b72e750275d7');
 assert(singer && lengthRoll >= 0 && lengthRoll < 1);
-assert.equal(snapshot(openTab(fixture.location.hash, null, 1).tracks[0]), snapshot(fixture.tracks[0]));
+assert.equal(snapshot(nativeTab(fixture.location.hash).tracks[0]), snapshot(fixture.tracks[0]));
 assert.equal(fixture.finishSong(), 641);
 
 const storage = new Map();
@@ -233,10 +240,10 @@ for (const suffix of ['47---', '241---', '120.5---', '100-12--', '--17-', '---5'
 
 // Exercise every key, scale and meter combination, cycling through the
 // entire tempo range. Check the actual score against a fresh link decoding.
-const { names, scaleOptions, timeSignatures, minBpm, maxBpm } = vm.runInContext(
-  '({ names, scaleOptions, timeSignatures, minBpm, maxBpm })', app);
-function compose(track) {
-  return app.randomScene(track.previous, 0, track.voiceMode, app.cityRandom(track.scoreSeed), track.fixed);
+const { names, scaleOptions, timeSignatures, minBpm, maxBpm, webComposer } = vm.runInContext(
+  '({ names, scaleOptions, timeSignatures, minBpm, maxBpm, webComposer })', app);
+function compose(track, composer = app) {
+  return composer.randomScene(track.previous, 0, track.voiceMode, app.cityRandom(track.scoreSeed), track.fixed);
 }
 let combinations = 0;
 for (const key of names.keys()) {
@@ -257,7 +264,9 @@ for (const key of names.keys()) {
         const midi = Math.round(69 + 12 * Math.log2(hz / 440));
         assert(option.notes.includes((midi - score.tonic) % 12));
       }
-      assert.deepEqual(compose(app.decodeSong(app.encodeSong(song))), score);
+      const decoded = app.decodeSong(app.encodeSong(song));
+      assert.deepEqual(compose(decoded), score);
+      assert.deepEqual(compose(decoded, webComposer), compose(song, webComposer));
       combinations++;
     }
   }
