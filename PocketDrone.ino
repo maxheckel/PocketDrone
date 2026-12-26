@@ -1,6 +1,10 @@
 #include <Arduino.h>
+#if defined(ARDUINO_ARCH_ESP32)
+#include "MiniAudio.h"
+#else
 #include <I2S.h>
 #include <pico/rand.h>
+#endif
 #include <math.h>
 #include <algorithm>
 #include "PicoVoice.h"
@@ -8,13 +12,40 @@
 
 using pocket_sound::rate;
 using pocket_sound::Osc;
+constexpr int framesPerBlock = 64;
 
+#if defined(ARDUINO_ARCH_ESP32)
+pocket_mini::Bluetooth audio;
+constexpr int button = pocket_mini::buttonPin;
+static_assert(rate == pocket_mini::Pcm::sourceRate && framesPerBlock == pocket_mini::Pcm::blockSize);
+pocket_sound::Space *space = nullptr;
+#else
 I2S audio(OUTPUT);
 constexpr int button = 15;
+pocket_sound::Space room;
+constexpr auto space = &room;
+#endif
 pocket_voice::Voice<rate> singer;
 pocket_sound::Drums kit;
-pocket_sound::Space space;
 pocket_sound::BarEffects effects;
+
+uint32_t hardwareSeed() {
+#if defined(ARDUINO_ARCH_ESP32)
+  return esp_random();
+#else
+  return get_rand_32();
+#endif
+}
+
+uint32_t voiceSeed() {
+#if defined(ARDUINO_ARCH_ESP32)
+  // Replaying a song also reproduces the singer and lyric choices.
+  return random(1, 0x7fffffffL);
+#else
+  return hardwareSeed();
+#endif
+}
+
 // Each part rolls independently. Set to 100 for new spectra on every song.
 constexpr int generatedVoicePercent = 50;
 constexpr int maxDroneLayers = 4;
@@ -144,6 +175,14 @@ Section sections[maxSections];
 uint8_t motifCount, sectionCount, sectionIndex, sectionStep;
 int leadOctave = -1;
 bool highBass;
+
+// The generator avoids repeating these choices across song boundaries.
+// They are as much a part of the next song's input as its random seed.
+struct SongChoices {
+  int8_t scale = -1, meter = -1, leadOctave = -1, droneOctave = -1;
+  int8_t theme = -1, drone = -1, bass = -1, leadStyle = -1, bassStyle = -1;
+};
+SongChoices lastSong;
 
 float hz(int midi) { return 440 * exp2f((midi - 69) / 12.0f); }
 
@@ -513,7 +552,7 @@ int chooseOther(int count, int previous) {
 }
 
 void randomizeSong() {
-  const int theme = pocket_sound::chooseTone(false, motifCount ? motifs[0].shape : -1, droneTones[0].shape);
+  const int theme = pocket_sound::chooseTone(false, lastSong.theme, droneTones[0].shape);
   const int answer = pocket_sound::chooseTone(false, theme, droneTones[0].shape);
   groove.randomize();
   motifCount = random(3, 6);
@@ -535,7 +574,7 @@ void randomizeSong() {
   uint8_t octaves[6];
   int count = 0;
   for (int octave : {0, 1, 1, 2, 2, 3}) {
-    if (octave != leadOctave) octaves[count++] = octave;
+    if (octave != lastSong.leadOctave) octaves[count++] = octave;
   }
   leadOctave = octaves[random(count)];
   highBass = leadOctave > 0 && random(2);
@@ -546,6 +585,9 @@ void randomizeSong() {
 void MelodyVoice::reset(int root, uint8_t shape) {
   rootNote = root;
   osc.shape = shape;
+#if defined(ARDUINO_ARCH_ESP32)
+  osc.phase = 0;
+#endif
   remaining = sweep = 0;
   tone = 0;
 }
@@ -780,7 +822,7 @@ void playSongStep(bool allowLyrics) {
     for (uint8_t step = 0; step < motif.length; ++step) {
       if (motif.lead[step].spacing) degrees[count++] = section.leadDegree(step);
     }
-    const uint32_t duration = singer.start(beat, bpm >= 168, tonic, scale->notes, degrees, count, get_rand_32());
+    const uint32_t duration = singer.start(beat, bpm >= 168, tonic, scale->notes, degrees, count, voiceSeed());
     framesUntilLyric = max(uint32_t(random(18, 31) * rate), duration + rate * 13 / 2);
   }
 
@@ -796,9 +838,9 @@ void playSongStep(bool allowLyrics) {
 }
 
 void randomizeDrone() {
-  const int primary = pocket_sound::chooseTone(false, droneCount ? droneTones[0].shape : -1);
+  const int primary = pocket_sound::chooseTone(false, lastSong.drone);
   const int secondary = pocket_sound::chooseTone(false, primary);
-  droneOctave = chooseOther(3, droneOctave);
+  droneOctave = chooseOther(3, lastSong.droneOctave);
   const int root = 12 * droneOctave;
   const int support = scale->support;
   int colors[7], colorCount = 0;
@@ -837,15 +879,13 @@ void randomizeDrone() {
 void randomizeVoices() {
   using namespace pocket_sound;
   const int theme = motifs[0].shape, answer = motifs[1].shape;
-  static int previousBass = -1;
-  const int low = chooseTone(true, previousBass, theme, answer, droneTones[0].shape);
-  static int leadStyle = -1, bassStyle = -1;
-  leadStyle = chooseOther(styleCount, leadStyle);
+  const int low = chooseTone(true, lastSong.bass, theme, answer, droneTones[0].shape);
+  const int leadStyle = chooseOther(styleCount, lastSong.leadStyle);
   int choices[styleCount], count = 0;
   for (int style = 0; style < styleCount; ++style) {
-    if (style != leadStyle && style != bassStyle) choices[count++] = style;
+    if (style != leadStyle && style != lastSong.bassStyle) choices[count++] = style;
   }
-  bassStyle = choices[random(count)];
+  const int bassStyle = choices[random(count)];
   const bool customLead = random(100) < generatedVoicePercent;
   const bool customBass = random(100) < generatedVoicePercent;
   const bool customDrone = random(100) < generatedVoicePercent;
@@ -873,7 +913,9 @@ void randomizeVoices() {
   lead.edge = customLead ? CustomLeadEdge : chooseTone(false, theme, answer);
   lead.articulate(leadStyle, false);
   bass.reset(highBass ? tonic : tonic - 12, customBass ? int(CustomBass) : low);
-  previousBass = low;
+  lastSong.bass = low;
+  lastSong.leadStyle = leadStyle;
+  lastSong.bassStyle = bassStyle;
   bass.edge = customBass ? CustomBassEdge : chooseTone(false, low);
   bass.articulate(bassStyle, true);
 }
@@ -881,16 +923,16 @@ void randomizeVoices() {
 void newScene() {
   tonic = 36 + random(12);
   constexpr int scaleCount = sizeof(scales) / sizeof(scales[0]);
-  const int scaleIndex = scale ? (scale - scales + random(1, scaleCount)) % scaleCount : random(scaleCount);
+  const int scaleIndex = lastSong.scale < 0 ? random(scaleCount) : (lastSong.scale + random(1, scaleCount)) % scaleCount;
   scale = &scales[scaleIndex];
   bpm = random(48, 241);
   constexpr int meterCount = sizeof(timeSignatures) / sizeof(timeSignatures[0]);
-  const int meterIndex = meter ? (meter - timeSignatures + random(1, meterCount)) % meterCount : random(meterCount);
+  const int meterIndex = lastSong.meter < 0 ? random(meterCount) : (lastSong.meter + random(1, meterCount)) % meterCount;
   meter = &timeSignatures[meterIndex];
   stepsPerBar = meter->numerator * 8 / meter->denominator;
   beat = rate * 60 / bpm;
   framesPerBar = stepsPerBar * (beat / 2);
-  space.reset(beat);
+  space->reset(beat);
   randomizeDrone();
   constexpr int padOctaves[] = {0, 12, 12, 24};
   padOctave = padOctaves[random(4)];
@@ -904,9 +946,15 @@ void newScene() {
   randomizeSong();
   band.reset();
   randomizeVoices();
+  lastSong.scale = scaleIndex;
+  lastSong.meter = meterIndex;
+  lastSong.leadOctave = leadOctave;
+  lastSong.droneOctave = droneOctave;
+  lastSong.theme = motifs[0].shape;
+  lastSong.drone = droneTones[0].shape;
   effects.reset();
   swing = meter->denominator == 4 ? beat / 2 * random(5, 12) / 100 : 0;
-  singer.newSinger(bpm, leadOctave, get_rand_32());
+  singer.newSinger(bpm, leadOctave, voiceSeed());
   framesUntilLyric = random(6 * rate, 20 * rate + 1);
   uint32_t firstPassSteps = 0;
   for (int i = 0; i < sectionCount; ++i) firstPassSteps += motifs[sections[i].motif].length;
@@ -916,16 +964,53 @@ void newScene() {
   beatRemaining = 0;
 }
 
-enum class ButtonEvent { None, Tap, Pause, Resume };
+#if defined(ARDUINO_ARCH_ESP32)
+// Only retain the inputs to the generator. History lasts until sleep/reset
+// and never writes to flash. Next always starts a fresh branch.
+struct SongHistory {
+  struct Entry { uint32_t seed; SongChoices avoid; };
+  static constexpr int capacity = 16;
+  Entry songs[capacity];
+  int current = 0, count = 0;
+
+  void start(bool previous) {
+    if (previous && count) {
+      if (count > 1) {
+        current = (current + capacity - 1) % capacity;
+        --count;
+      }
+    } else {
+      current = (current + 1) % capacity;
+      songs[current] = {hardwareSeed() | 1u, lastSong};
+      if (count < capacity) ++count;
+    }
+    const auto &song = songs[current];
+    lastSong = song.avoid;
+    randomSeed(song.seed);
+    padA.phase = padB.phase = 0;
+    for (auto &tone : droneTones) tone.phase = 0;
+    newScene();
+    Serial.printf("Song %08lx, %d BPM, %d/%d\n", (unsigned long)song.seed, bpm,
+                  meter->numerator, meter->denominator);
+  }
+};
+SongHistory history;
+#endif
+
+enum class ButtonEvent { None, Tap, Pause, Resume, Pair, Sleep };
 
 struct PlaybackButton {
   ButtonEvent update(uint32_t now, bool paused) {
     constexpr uint32_t debounceMs = 25;
     constexpr uint32_t holdMs = 700;
-    // Reading BOOTSEL briefly pauses flash access, so poll outside the sample loop.
+    // Poll outside the sample loop. On Pico, BOOTSEL briefly pauses flash access.
     if (now - lastPoll >= 8) {
       lastPoll = now;
+#if defined(ARDUINO_ARCH_ESP32)
+      const bool down = digitalRead(button) == LOW;
+#else
       const bool down = digitalRead(button) == LOW || BOOTSEL;
+#endif
       if (down != reading) {
         reading = down;
         changed = now;
@@ -936,8 +1021,15 @@ struct PlaybackButton {
           holdStarted = now;
           consumed = paused;
           if (paused) return ButtonEvent::Resume;
-        } else if (!consumed) {
-          return ButtonEvent::Tap;
+        } else {
+          // Resolve extended holds on release, so going to sleep never scans.
+#if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32_V2)
+          if (now - holdStarted >= pocket_mini::sleepMs) return ButtonEvent::Sleep;
+#endif
+#if defined(ARDUINO_ARCH_ESP32)
+          if (now - holdStarted >= pocket_mini::pairMs) return ButtonEvent::Pair;
+#endif
+          if (!consumed) return ButtonEvent::Tap;
         }
       }
     }
@@ -949,6 +1041,7 @@ struct PlaybackButton {
   }
 
   bool isDown() const { return pressed || reading; }
+  uint32_t heldFor(uint32_t now) const { return pressed ? now - holdStarted : 0; }
 
  private:
   uint32_t lastPoll = 0, changed = 0, holdStarted = 0;
@@ -1010,17 +1103,33 @@ struct VolumeBeep {
 };
 
 void setup() {
+#if defined(ARDUINO_ARCH_ESP32)
+  Serial.begin(115200);
+  pocket_mini::setupControls();
+  // ESP32 limits static DRAM separately from available heap. Reserve the
+  // entire echo and room buffer once, before starting Bluetooth.
+  space = new (std::nothrow) pocket_sound::Space{};
+  if (!space || !audio.begin()) {
+    Serial.printf("Mini startup failed. Largest free block %u bytes.\n", ESP.getMaxAllocHeap());
+    while (true) delay(1000);
+  }
+#else
   pinMode(button, INPUT_PULLUP);
   pinMode(22, OUTPUT);
   digitalWrite(22, LOW);
+#endif
   pocket_sound::buildWaves();
-  randomSeed(get_rand_32() | 1u);
+#if defined(ARDUINO_ARCH_ESP32)
+  history.start(false);
+#else
+  randomSeed(hardwareSeed() | 1u);
   newScene();
   audio.setBCLK(10);  // Word select follows on GP11.
   audio.setDATA(9);
   audio.setBitsPerSample(16);
   if (!audio.begin(rate)) while (true) delay(100);
   digitalWrite(22, HIGH);
+#endif
 }
 
 void loop() {
@@ -1034,7 +1143,38 @@ void loop() {
   static TapSequence taps;
   static VolumeBeep volumeBeep;
   const uint32_t now = millis();
+#if defined(ARDUINO_ARCH_ESP32)
+  static bool previous = false;
+  using Key = pocket_mini::Bluetooth::Key;
+  const Key key = audio.poll(now);
+  if (key != Key::None) {
+    taps = {};  // A pending single tap must not trigger a second switch.
+    if (key == Key::Play || key == Key::Pause) {
+      paused = key == Key::Pause;
+      Serial.println(paused ? "Remote pause." : "Remote play.");
+    } else {
+      previous = key == Key::Previous;
+      Serial.println(previous ? "Remote previous." : "Remote next.");
+      fadeInterval = 6;  // 384 ms per side, with no tap recognition delay.
+      changing = true;
+    }
+  }
+#endif
   const auto event = playbackButton.update(now, paused);
+#if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32_V2)
+  audio.indicator(now, playbackButton.heldFor(now));
+  if (event == ButtonEvent::Sleep) {
+    audio.sleep();
+    return;
+  }
+#endif
+#if defined(ARDUINO_ARCH_ESP32)
+  if (event == ButtonEvent::Pair) {
+    taps = {};
+    paused = false;
+    audio.pair();
+  }
+#endif
   if (event == ButtonEvent::Pause || event == ButtonEvent::Resume) {
     paused = event == ButtonEvent::Pause;
     taps = {};
@@ -1043,6 +1183,9 @@ void loop() {
   const auto action = !paused && !playbackButton.isDown()
       ? taps.update(event == ButtonEvent::Tap, now) : TapAction::None;
   if (action == TapAction::Randomize) {
+#if defined(ARDUINO_ARCH_ESP32)
+    previous = false;
+#endif
     fadeInterval = 32;
     changing = true;
   } else if (action == TapAction::Louder || action == TapAction::Quieter) {
@@ -1056,8 +1199,20 @@ void loop() {
       targetGain = newGain;
     }
   }
+#if defined(ARDUINO_ARCH_ESP32)
+  // A skip while paused selects the song silently, ready for PLAY.
+  if (changing && paused && outputGain == 0) {
+    history.start(previous);
+    gain = gainDivider = 0;
+    changing = previous = false;
+  }
+  if (!audio.beginBlock(now, paused)) {
+    delay(1);
+    return;
+  }
+#endif
   const int wantedGain = paused ? 0 : targetGain;
-  for (int i = 0; i < 64; i++) {
+  for (int i = 0; i < framesPerBlock; i++) {
     if (outputGain != wantedGain) outputGain += outputGain < wantedGain ? 1 : -1;
     if (paused && outputGain == 0) {
       audio.write16(0, 0);
@@ -1065,8 +1220,16 @@ void loop() {
     }
     if (!paused && ++gainDivider >= fadeInterval) {
       gainDivider = 0;
-      if (changing && --gain <= 0) { gain = 0; newScene(); changing = false; }
-      else if (!changing && gain < 2048) ++gain;
+      if (changing && --gain <= 0) {
+        gain = 0;
+#if defined(ARDUINO_ARCH_ESP32)
+        history.start(previous);
+        previous = false;
+#else
+        newScene();
+#endif
+        changing = false;
+      } else if (!changing && gain < 2048) ++gain;
     }
     if (framesUntilSongChange) --framesUntilSongChange;
     if (framesUntilLyric) --framesUntilLyric;
@@ -1108,7 +1271,7 @@ void loop() {
     const int panR = b + chopR;
     int left = dry + panL + panR / 2;
     int right = dry + panR + panL / 2;
-    space.process(melody, (a + b + voice) / 3 + roomSend, left, right, delaySend);
+    space->process(melody, (a + b + voice) / 3 + roomSend, left, right, delaySend);
     // Mix percussion after the echo and room returns so it always stays dry.
     const int percussion = kit.sample() + band.bell.sample() / 29;
     left += percussion;
@@ -1119,4 +1282,7 @@ void loop() {
                   constrain(right * combinedGain / 2048 + cue, -32768, 32767));
     --beatRemaining;
   }
+#if defined(ARDUINO_ARCH_ESP32)
+  audio.endBlock();
+#endif
 }

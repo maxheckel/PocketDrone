@@ -18,7 +18,7 @@ enum Wave : uint8_t {
   presetCount, CustomLead = presetCount, CustomAnswer, CustomLeadEdge,
   CustomBass, CustomBassEdge, CustomDrone, CustomShadow, CustomSinger, waveCount
 };
-inline int16_t waves[waveCount][1024];
+using WaveData = int16_t[1024];
 
 inline uint8_t related(int shape) { return (shape / 3) * 3 + random(3); }
 
@@ -38,22 +38,82 @@ inline uint8_t chooseTone(bool bass, int a, int b = -1, int c = -1, int d = -1) 
 }
 
 template<size_t harmonics>
-inline void buildWave(int shape, const float (&partials)[harmonics]) {
+constexpr void fillWave(WaveData &wave, const WaveData &sine, const float (&partials)[harmonics], float *half) {
   // Sine harmonics have odd symmetry. Compute half a cycle once per patch.
-  static float half[512];
   float peak = 0;
   for (int i = 1; i < 512; ++i) {
     float value = 0;
-    for (size_t h = 1; h <= harmonics; ++h) value += partials[h - 1] * waves[Sine][i * h % 1024];
+    for (size_t h = 1; h <= harmonics; ++h) value += partials[h - 1] * sine[i * h % 1024];
     half[i] = value;
     peak = fmaxf(peak, fabsf(value));
   }
   const float scale = 32767 / peak;
   for (int i = 1; i < 512; ++i) {
     const int value = lroundf(half[i] * scale);
-    waves[shape][i] = value;
-    waves[shape][1024 - i] = -value;
+    wave[i] = value;
+    wave[1024 - i] = -value;
   }
+}
+
+template<size_t count>
+constexpr void fillPresets(WaveData (&bank)[count], float *half) {
+  static_assert(count >= presetCount);
+  // Keep a pure sine for tuning, the singer, volume cues and slow modulation.
+  for (int i = 0; i < 1024; ++i) bank[Sine][i] = lroundf(32767 * sinf(i * TWO_PI / 1024));
+  // Up to eight harmonics stay below Nyquist even for MIDI 94.
+  constexpr float partials[][8] = {
+    {1, 0, -0.18f, 0, 0.05f, 0, -0.02f},  // triangle
+    {1, 0.23f, 0.04f, 0, -0.05f},  // flute
+    {1, 0, 0.42f, 0, 0.22f, 0, 0.12f},  // square
+    {1, 0.035f, 0.86f, 0, -0.26f, 0, 0.12f},  // clarinet
+    {1, 0, -0.56f, 0, 0.28f, 0, -0.14f},  // pipe
+    {1, 0.54f, 0.32f, 0.22f, 0.16f, 0.11f, 0.08f, 0.05f},  // sawtooth
+    {1, 0.72f, 0.19f, -0.21f, -0.24f, -0.11f, 0.04f, 0.1f},  // pulse
+    {1, 0.84f, 0.65f, 0.55f, 0.4f, 0.28f, 0.18f, 0.12f},  // brass
+    {1, 0.82f, 0, -0.28f, 0, 0.16f},  // drawbar
+    {0.66f, 1, 0, 0.45f, 0, 0, 0, 0.1f},  // organ
+    {0.74f, 1, -0.14f, 0, 0, 0.32f, 0, -0.21f},  // choir
+    {0.8f, -0.24f, 0.73f, 0.21f, 0, -0.12f},  // reed
+    {1, -0.53f, 0.08f, 0.33f, -0.24f, 0.19f, 0.22f, -0.13f},  // string
+    {0.88f, 0.14f, -0.21f, 0.92f, 0.46f, 0, -0.14f},  // vowel
+    {1, 0.08f, 0, 0, 0.42f, 0, 0, 0.19f},  // glass
+    {1, 0, 0, -0.11f, 0, 0.12f, 0.58f},  // tine
+    {0.82f, 0, -0.16f, 0.53f, 0, -0.09f, 0, 0.51f},  // chime
+  };
+  static_assert(sizeof(partials) / sizeof(partials[0]) == presetCount - 1);
+  for (int shape = 1; shape < presetCount; ++shape) fillWave(bank[shape], bank[Sine], partials[shape - 1], half);
+}
+
+// On the original ESP32 the radio shares internal RAM with the synth.
+// Bake only the fixed shapes into flash. The eight per-song patches stay writable.
+inline float waveScratch[512];
+#if defined(ARDUINO_ARCH_ESP32)
+struct WaveBank {
+  struct Presets {
+    WaveData data[presetCount]{};
+    constexpr Presets() {
+      float scratch[512]{};
+      fillPresets(data, scratch);
+    }
+  };
+  WaveData patches[waveCount - presetCount];
+  const WaveData &operator[](int shape) const {
+    static constexpr Presets presets{};
+    return shape < presetCount ? presets.data[shape] : patches[shape - presetCount];
+  }
+};
+inline WaveBank waves;
+inline void buildWaves() {}
+inline WaveData &patch(int shape) { return waves.patches[shape - presetCount]; }
+#else
+inline WaveData waves[waveCount];
+inline void buildWaves() { fillPresets(waves, waveScratch); }
+inline WaveData &patch(int shape) { return waves[shape]; }
+#endif
+
+template<size_t harmonics>
+inline void buildWave(int shape, const float (&partials)[harmonics]) {
+  fillWave(patch(shape), waves[Sine], partials, waveScratch);
 }
 
 enum Articulation : uint8_t { Snap, Sustained, Bloom, Ring, styleCount };
@@ -79,33 +139,6 @@ inline void generateWave(int shape, int style = -1, bool bass = false) {
     partials[h - 1] = (random(2) ? weight : -weight) * (bass ? 0.82f : 1.0f);
   }
   buildWave(shape, partials);
-}
-
-inline void buildWaves() {
-  // Keep a pure sine for tuning, the singer, volume cues and slow modulation.
-  for (int i = 0; i < 1024; ++i) waves[Sine][i] = lroundf(32767 * sinf(i * TWO_PI / 1024));
-  // Up to eight harmonics stay below Nyquist even for MIDI 94.
-  constexpr float partials[][8] = {
-    {1, 0, -0.18f, 0, 0.05f, 0, -0.02f},  // triangle
-    {1, 0.23f, 0.04f, 0, -0.05f},  // flute
-    {1, 0, 0.42f, 0, 0.22f, 0, 0.12f},  // square
-    {1, 0.035f, 0.86f, 0, -0.26f, 0, 0.12f},  // clarinet
-    {1, 0, -0.56f, 0, 0.28f, 0, -0.14f},  // pipe
-    {1, 0.54f, 0.32f, 0.22f, 0.16f, 0.11f, 0.08f, 0.05f},  // sawtooth
-    {1, 0.72f, 0.19f, -0.21f, -0.24f, -0.11f, 0.04f, 0.1f},  // pulse
-    {1, 0.84f, 0.65f, 0.55f, 0.4f, 0.28f, 0.18f, 0.12f},  // brass
-    {1, 0.82f, 0, -0.28f, 0, 0.16f},  // drawbar
-    {0.66f, 1, 0, 0.45f, 0, 0, 0, 0.1f},  // organ
-    {0.74f, 1, -0.14f, 0, 0, 0.32f, 0, -0.21f},  // choir
-    {0.8f, -0.24f, 0.73f, 0.21f, 0, -0.12f},  // reed
-    {1, -0.53f, 0.08f, 0.33f, -0.24f, 0.19f, 0.22f, -0.13f},  // string
-    {0.88f, 0.14f, -0.21f, 0.92f, 0.46f, 0, -0.14f},  // vowel
-    {1, 0.08f, 0, 0, 0.42f, 0, 0, 0.19f},  // glass
-    {1, 0, 0, -0.11f, 0, 0.12f, 0.58f},  // tine
-    {0.82f, 0, -0.16f, 0.53f, 0, -0.09f, 0, 0.51f},  // chime
-  };
-  static_assert(sizeof(partials) / sizeof(partials[0]) == presetCount - 1);
-  for (int shape = 1; shape < presetCount; ++shape) buildWave(shape, partials[shape - 1]);
 }
 
 struct Osc {

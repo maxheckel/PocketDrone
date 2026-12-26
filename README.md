@@ -1,5 +1,7 @@
 # Pocket Drone
 
+For the **battery-powered Bluetooth prototype**, see [Pocket Drone Mini](mini/README.md). The same sketch now supports the Adafruit ESP32 Feather V2 and the original ESP32-DevKitM-1. The instructions below cover the wired Pico 2.
+
 A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap **BOOTSEL** once while it plays for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter.
 
 Each drone has two to four layers. Each layer blends two waveforms at the same pitch. At the start of each bar, notes shared with the next chord keep ringing and the others move to nearby chord tones. A gentle pulse follows the meter, including the 2+2+3 grouping in 7/8. The layers fade to silence together and return over several bars. Faster tempos favor shorter swells.
