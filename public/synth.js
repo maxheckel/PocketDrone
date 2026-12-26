@@ -775,7 +775,7 @@ function writeMotifs(random, { scale, meter, bpm, stepsPerBar, groove, count, rh
 }
 
 function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.random, fixed, score) {
-  const settings = { ...(score?.settings ?? randomSongSettings)(previous, random), ...fixed };
+  const settings = { ...(score?.settings ?? randomSongSettings)(previous, random, fixed), ...fixed };
   const bpm = settings.bpm;
   const tonic = 36 + settings.key;
   const scale = scaleOptions[settings.scale];
@@ -789,7 +789,7 @@ function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.ra
   const count = 3 + Math.floor(random() * 3);
   const rhythm = hookRhythm(random, meter, stepsPerBar, groove, bpm);
   const motifs = (score?.write ?? writeMotifs)(random,
-    { tonic, scale, meter, bpm, stepsPerBar, groove, count, rhythm, leadShape, answer });
+    { tonic, scale, meter, bpm, stepsPerBar, groove, count, rhythm, leadShape, answer, style: settings.style });
   const octave = choose(random, [0, 1, 1, 2, 2, 3].filter(value => value !== previous?.song.octave));
   const padShape = choose(random, padShapes);
   groove.highBass = octave > 0 && random() < 0.5;
@@ -801,6 +801,7 @@ function randomScene(previous, nextBeatAt, voiceMode = 'mixed', random = Math.ra
     edge: chooseTone(random, waveformNames, bassShape), ...articulation(random, bassStyle, true) };
   return {
     tonic, scale, bpm, leadShape, meter, stepsPerBar,
+    ...(score && { style: settings.style }),
     drone, lead, bass,
     pad: { shapes: [padShape, choose(random, padShapes.filter(shape => shape !== padShape))], octave: choose(random, [0, 12, 12, 24]),
       chance: 0.20 + random() * 0.45 },
@@ -1117,19 +1118,23 @@ function createSynth(audio, mixOutput, monitor, random = Math.random, makeBand) 
     const vibratoHz = 4.1 + 2.3 * singer.rate;
     const slideSeconds = 0.015 + 0.19 * singer.glide;
     const words = randomLyric(random, recentLyrics);
-    const stepsPerBeat = words.length >= 4 ? 12 : 8;
+    // Let short vocal phrases lock to the syncopated beat, preserving
+    // the consonants that make each word recognizable.
+    const spoken = band && scene.song.groove.id === 'breaks' && scene.bpm <= 145;
+    const stepsPerBeat = spoken || words.length >= 4 ? 12 : 8;
     const stepLength = beatLength * (scene.bpm >= 168 ? 2 : 1) / stepsPerBeat;
     const offsets = [];
     let elapsedSteps = 0;
     const sounds = words.flatMap((entry, wordIndex) => {
       const stress = entry.light ? -1 : entry.stressedVowel ?? entry.phonemes.findIndex(phoneme => vowelFormants[phoneme]);
       const closing = wordIndex === words.length - 1;
-      if (wordIndex) elapsedSteps += band ? 1 : 2;
+      if (wordIndex && spoken) elapsedSteps = 3 * Math.ceil((elapsedSteps + 1) / 3);
+      else if (wordIndex) elapsedSteps += band ? 1 : 2;
       const phonemes = entry.phonemes.map((phoneme, index) => {
         const stressed = stress === index;
-        const held = (closing ? 12 : 8) + (band ? 2 : 0);
-        const steps = vowelFormants[phoneme] ? (stressed ? held : entry.light ? 2 : 4)
-          : stopFrequencies[phoneme] ? 1 : phoneme === 'h' ? 2 : 3;
+        const held = spoken ? (closing ? 5 : 3) : (closing ? 12 : 8) + (band ? 2 : 0);
+        const steps = vowelFormants[phoneme] ? (stressed ? held : entry.light || spoken ? 2 : 4)
+          : stopFrequencies[phoneme] ? 1 : phoneme === 'h' || spoken ? 2 : 3;
         const offset = elapsedSteps * stepLength;
         const duration = steps * stepLength;
         if (stressed || index === 0) offsets[wordIndex] = offset + duration / 2;
@@ -1193,6 +1198,7 @@ function createSynth(audio, mixOutput, monitor, random = Math.random, makeBand) 
           const glide = Math.max(0, 1 - time / Math.min(slideSeconds, duration * 0.4)) ** 2;
           const center = pitch + (start - pitch) * glide;
           const vibrato = Math.min(1, Math.max(0, (time - 0.045) / 0.1)) * Math.sin(time * vibratoHz * Math.PI * 2);
+          if (spoken) return center * (1.025 - 0.064 * sample / points);
           return center * (1 + (band ? 0.012 : 0.023) * singer.vibrato * vibrato);
         });
         source.frequency.setValueCurveAtTime(curve, at, duration);

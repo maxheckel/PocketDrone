@@ -4,7 +4,8 @@
 const songVoices = { m: 'mixed', p: 'presets', g: 'generated' };
 const settingLimits = {
   bpm: [minBpm, maxBpm], key: [0, names.length - 1],
-  scale: [0, scaleOptions.length - 1], meter: [0, timeSignatures.length - 1]
+  scale: [0, scaleOptions.length - 1], meter: [0, timeSignatures.length - 1],
+  style: [0, musicStyles.length - 1]
 };
 
 function validSongSettings(fixed) {
@@ -24,7 +25,8 @@ function encodeSong({ version, scoreSeed, performanceSeed, voiceMode, automatic,
     scaleOptions.indexOf(previous.scale), timeSignatures.indexOf(previous.meter),
     waveformNames.indexOf(previous.leadShape), waveformNames.indexOf(previous.bass.shape),
     waveformNames.indexOf(previous.drone[0].shape), previous.drone[0].interval / 12, previous.song.octave,
-    ...(version === 1 ? [] : [articulations.indexOf(previous.lead.style), articulations.indexOf(previous.bass.style)])
+    ...(version === 1 ? [] : [articulations.indexOf(previous.lead.style), articulations.indexOf(previous.bass.style)]),
+    ...(previous.style === undefined ? [] : [previous.style])
   ]) : '-';
   const view = digits([
     cityPalettes.indexOf(landscape.palette), landscape.terrainIndex, landscape.weatherIndex,
@@ -32,21 +34,25 @@ function encodeSong({ version, scoreSeed, performanceSeed, voiceMode, automatic,
     Number(landscape.night), landscape.waterSlot
   ]);
   const parts = [version, mode + Number(automatic), hex(scoreSeed), hex(performanceSeed), avoid, hex(landscape.seed), view];
-  // Optional BPM-key-scale-meter suffix. Empty slots keep the seeded choices.
-  if (Object.keys(fixed).length) parts.push(Object.keys(settingLimits).map(name => fixed[name]).join('-'));
+  // Preserve the four-slot suffix on links without a pinned style.
+  if (Object.keys(fixed).length) {
+    const fields = Object.keys(settingLimits);
+    if (fixed.style === undefined) fields.pop();
+    parts.push(fields.map(name => fixed[name]).join('-'));
+  }
   return parts.join('.');
 }
 
 function decodeSong(code) {
-  if (typeof code !== 'string' || code.length > 62) return;
-  const match = /^([12])\.([mpg])([01])\.([0-9a-f]{8})\.([0-9a-f]{8})\.(-|[0-9a-z]{7}(?:[0-3]{2})?)\.([0-9a-f]{8})\.([0-9a-z]{8})(?:\.([0-9-]+))?$/.exec(code);
+  if (typeof code !== 'string' || code.length > 66) return;
+  const match = /^([12])\.([mpg])([01])\.([0-9a-f]{8})\.([0-9a-f]{8})\.(-|[0-9a-z]{7}(?:[0-3]{2}[0-9a-z]?)?)\.([0-9a-f]{8})\.([0-9a-z]{8})(?:\.([0-9-]+))?$/.exec(code);
   if (!match) return;
   const [, version, mode, automatic, score, performance, avoid, seed, view, selection] = match;
   const fixed = {};
   if (selection) {
     const values = selection.split('-');
     const fields = Object.keys(settingLimits);
-    if (values.length !== fields.length) return;
+    if (values.length !== 4 && (values.length !== fields.length || !values.at(-1))) return;
     for (const [index, value] of values.entries()) {
       if (value === '') continue;
       if (String(Number(value)) !== value) return;
@@ -58,15 +64,16 @@ function decodeSong(code) {
   let previous;
   if (avoid !== '-') {
     // Older links still load their seeds and scenery into the current composer.
-    if (avoid.length !== (version === '1' ? 7 : 9)) return;
-    const [scale, meter, lead, bass, drone, register, octave, leadStyle, bassStyle] = digits(avoid);
+    if (version === '1' ? avoid.length !== 7 : avoid.length < 9) return;
+    const [scale, meter, lead, bass, drone, register, octave, leadStyle, bassStyle, style] = digits(avoid);
+    if (style !== undefined && !musicStyles[style]) return;
     if (!scaleOptions[scale] || !timeSignatures[meter] || !waveformNames[lead] || !waveformNames[bass] ||
         !waveformNames[drone] || register > 2 || (version === '1' && octave === 0) || octave > 3) return;
     previous = {
       scale: scaleOptions[scale], meter: timeSignatures[meter], leadShape: waveformNames[lead],
       lead: { style: articulations[leadStyle] }, bass: { shape: waveformNames[bass], style: articulations[bassStyle] },
       drone: [{ shape: waveformNames[drone], interval: register * 12 }],
-      song: { octave }
+      song: { octave }, style
     };
   }
   const [color, terrainIndex, weatherIndex, sunSlot, sunHeightSlot, direction, night, waterSlot] = digits(view);

@@ -1,21 +1,45 @@
-// Browser arrangement experiment. Only compact note/beat decisions are kept
-// per song. Every draw comes from the same score or performance seed as the URL.
+// Style numbers are stored in song links. House keeps its original slot and
+// random draws. Scale indices follow scaleOptions, meter weights follow timeSignatures.
+// color controls chord extensions, vamp favors short repeating progressions.
+const musicStyles = [
+  { id: 'deep', name: 'Deep house', gain: 0.74, tempo: [112, 124], scales: [0, 1, 2, 3, 4, 4, 9], meters: [1, 93, 2, 3, 1],
+    color: 1, vamp: 0.66, center: 63, lead: ['tine', 'pluck'], answer: ['bell', 'organ'], bass: ['sub', 'round'], chords: ['tine', 'pad'] },
+  { id: 'garage', name: 'UK garage', gain: 0.81, tempo: [126, 138], scales: [1, 1, 3, 4, 4, 7, 10], meters: [1, 93, 1, 4, 1],
+    color: 0.89, vamp: 0.74, center: 67, lead: ['pulse', 'bell'], answer: ['tine', 'pluck'], bass: ['round', 'sub'], chords: ['organ', 'tine'] },
+  { id: 'techno', name: 'Techno', gain: 0.81, tempo: [125, 145], scales: [1, 3, 3, 4, 5, 11, 13], meters: [1, 91, 4, 1, 3],
+    color: 0.07, vamp: 1, center: 58, lead: ['pluck', 'pulse'], answer: ['bell', 'saw'], bass: ['round', 'reed'], chords: ['pluck'] },
+  { id: 'breaks', name: 'Breakbeat', gain: 0.91, tempo: [116, 139], scales: [1, 3, 4, 5, 7, 10], meters: [2, 85, 4, 4, 5],
+    color: 0.36, vamp: 0.76, center: 62, lead: ['saw', 'pulse'], answer: ['pluck', 'tine'], bass: ['reese', 'reed'], chords: ['saw', 'organ'] },
+  { id: 'down', name: 'Downtempo', gain: 0.96, tempo: [60, 95], scales: [0, 1, 2, 3, 4, 6, 11, 12], meters: [11, 62, 4, 18, 5],
+    color: 0.94, vamp: 0.37, center: 64, lead: ['bell', 'tine'], answer: ['pad', 'pluck'], bass: ['sub', 'round'], chords: ['pad'] },
+  { id: 'trance', name: 'Trance', gain: 0.79, tempo: [132, 148], scales: [2, 2, 3, 3, 4, 6, 8], meters: [1, 91, 1, 6, 1],
+    color: 0.28, vamp: 0.08, center: 69, lead: ['stack', 'saw'], answer: ['pluck', 'stack'], bass: ['sub', 'reed'], chords: ['pluck'] },
+  { id: 'synthwave', name: 'Synthwave', gain: 1.08, tempo: [85, 116], scales: [0, 1, 2, 3, 3, 4, 7, 8], meters: [4, 84, 2, 8, 2],
+    color: 0.42, vamp: 0.17, center: 65, lead: ['stack', 'pulse'], answer: ['saw', 'bell'], bass: ['pulse', 'reed'], chords: ['pad', 'stack'] },
+  { id: 'house', name: 'House', gain: 0.71, tempo: [117, 134], scales: [0, 1, 2, 3, 3, 4, 5], meters: [1, 94, 1, 2, 2],
+    color: 0.52, vamp: 0.56, center: 64, lead: ['saw', 'bell'], answer: ['saw', 'tine'], bass: ['sub', 'reed'], chords: ['saw', 'organ'] },
+  { id: 'dnb', name: 'Drum & bass', gain: 0.84, tempo: [162, 180], scales: [1, 2, 3, 3, 4, 6, 9], meters: [1, 92, 1, 4, 2],
+    color: 0.88, vamp: 0.41, center: 66, lead: ['tine', 'pluck'], answer: ['bell', 'pad'], bass: ['reese', 'reese', 'sub'], chords: ['pad', 'tine'] },
+  { id: 'acid', name: 'Acid house', gain: 1.03, tempo: [121, 136], scales: [1, 1, 3, 4, 5, 7, 10], meters: [1, 93, 2, 2, 2],
+    color: 0.11, vamp: 0.98, center: 62, lead: ['pulse', 'saw'], answer: ['tine', 'bell'], bass: ['acid'], chords: ['organ', 'pluck'] }
+];
+
 const webScore = (() => {
-  function settings(previous, random) {
-    // Draw all four parameters even when the editor pins some of them.
+  function settings(previous, random, fixed) {
+    // Keep the unpinned choice available for Reset to auto. The same rolls
+    // then pick the band's tempo, scale and meter even if any is overridden.
+    const style = choose(random, range(musicStyles.length).filter(i => i !== previous?.style));
+    const band = musicStyles[fixed?.style ?? style];
     const t = random();
-    const bpm = t < 0.14 ? minBpm + Math.floor(t / 0.14 * (maxBpm - minBpm + 1))
-      : t < 0.79 ? 74 + Math.floor((t - 0.14) / 0.65 * 44)
-      : 118 + Math.floor((t - 0.79) / 0.21 * 44);
+    const [lo, hi] = band.tempo;
+    const bpm = lo + Math.floor(t * (hi - lo + 1));
     const key = Math.floor(random() * names.length);
-    function weighted(options, weights, last) {
-      const chances = weights.map((weight, i) => weight * (options[i] === last ? 0.55 : 1));
-      let roll = random() * chances.reduce((sum, chance) => sum + chance, 0);
-      return chances.findIndex(chance => (roll -= chance) < 0);
-    }
-    const scale = weighted(scaleOptions, [11, 12, 16, 16, 15, 2, 5, 8, 2, 2, 4, 3, 1, 1, 1, 1, 1], previous?.scale);
-    const meter = weighted(timeSignatures, [11, 64, 5, 15, 5], previous?.meter);
-    return { bpm, key, scale, meter };
+    // Occasional outside choices keep even the less familiar scales in play.
+    const scales = random() < 0.13 ? range(scaleOptions.length) : band.scales;
+    const scale = choose(random, scales.filter(i => i !== scaleOptions.indexOf(previous?.scale)));
+    let roll = random() * 100;
+    const meter = band.meters.findIndex(weight => (roll -= weight) < 0);
+    return { bpm, key, scale, meter, style };
   }
 
   const distance = (a, b) => Math.abs(a - b);
@@ -25,7 +49,7 @@ const webScore = (() => {
 
   // Keep notes in the selected scale. Sparse scales can suggest suspended
   // or open chords even when a conventional third or fifth is missing.
-  function chordFor(random, notes, root) {
+  function chordFor(random, notes, root, band) {
     const steps = notes.map(note => interval(note, notes[root]));
     const find = order => order.find(semitones => steps.includes(semitones));
     const third = find([3, 4, 5, 2]);
@@ -34,7 +58,7 @@ const webScore = (() => {
     const extras = [10, 11, 9, 2, 5].filter(t => steps.includes(t) && !core.includes(t)
       && core.every(other => distance(other, t) > 1));
     const tones = core.slice();
-    if (extras.length && (tones.length < 3 || random() < 0.82)) {
+    if (extras.length && (tones.length < 3 || random() < band.color)) {
       tones.push(choose(random, extras));
     }
     const degrees = tones.map(t => steps.indexOf(t));
@@ -44,13 +68,21 @@ const webScore = (() => {
 
   // Score fresh bass movements around the tonic. Prefer common upper voices,
   // clear root movement and a way back home over four unrelated chord rolls.
-  function progression(random, notes, palette, main) {
+  function progression(random, notes, palette, band, main) {
     const roots = range(notes.length);
+    const vamp = !main && random() < band.vamp;
     const paths = Array.from({ length: 36 }, () => {
       const route = [main ? choose(random, roots.filter(d => d !== 0)) : 0];
       while (route.length < 4) {
         const last = route.at(-1);
         route.push(choose(random, roots.filter(d => d !== last && (route.length !== 3 || d !== route[0]))));
+      }
+      if (vamp) {
+        // Keep the bass circling around a short harmonic loop.
+        const away = route[1];
+        route[1] = random() < 0.5 ? 0 : away;
+        route[2] = route[1] === 0 ? away : 0;
+        route[3] = random() < 0.68 ? away : route[3];
       }
       return route;
     });
@@ -64,6 +96,11 @@ const webScore = (() => {
         const common = palette[root].degrees.filter(d => palette[to].degrees.includes(d)).length;
         score += 1.25 * palette[root].quality + Math.min(2, common) * 0.58;
         score += move === 5 ? 1 : move === 6 ? -2 : move === 1 ? -1 : 0;
+        if (band.id === 'deep' || band.id === 'down') score += 1.5 * common;
+        if (band.id === 'trance' || band.id === 'synthwave') {
+          score += 1.8 * (move === 2 || move === 5) + (i === 3 && interval(notes[to], notes[root]) === 5 ? 3 : 0);
+        }
+        if (band.id === 'techno' || band.id === 'acid') score += 3 * (root === 0) + (move <= 3 ? 1 : 0);
       }
       return score;
     });
@@ -89,39 +126,62 @@ const webScore = (() => {
     });
   }
 
-  function rhythmSection(random, meter, groove, n, bpm) {
-    // Pick a shared feel, then let the players divide up the spaces in it.
-    const compound = meter.denominator === 8;
-    const feel = bpm >= 158 ? 'half' : choose(random, compound ? ['flow', 'offbeat', 'flow']
-      : ['offbeat', 'flow', 'straight', bpm > 108 ? 'half' : 'offbeat']);
-    const half = feel === 'half';
-    const backbeats = half && n >= 8 ? [meter.pulses[Math.floor(meter.pulses.length / 2)]] : meter.backbeats;
-    const offbeats = range(n).filter(i => !meter.pulses.includes(i));
-    const secondary = meter.secondaryKick ?? (n === 8 ? 4 : n - 2);
-    const pickup = choose(random, offbeats.filter(i => i < n - 1 && i !== secondary));
-    const anchor = half ? 0 : feel === 'offbeat'
-      ? bestOf(offbeats, i => -distance(i, secondary) + random()) : secondary;
-    groove.feel = feel;
-    groove.swing = compound ? 0 : (feel === 'offbeat' ? 0.09 + random() * 0.14 : random() * 0.085);
-    groove.drums = range(4).map(part => {
-      const kicks = range(n).map(i => i === 0 || (i === anchor && !backbeats.includes(i)));
-      if (part % 2 && (feel !== 'flow' || random() < 0.5)) kicks[pickup] = true;
-      if (part === 3 && random() < 0.46) kicks[n - 1] = true;
-      const snares = range(n).map(i => backbeats.includes(i));
-      const hats = range(n).map(i => {
-        const pulse = meter.pulses.includes(i);
-        const chance = half ? (pulse ? 0.91 : 0.13) : feel === 'offbeat' ? (pulse ? 0.49 : 1)
-          : feel === 'flow' ? (pulse ? 0.90 : 0.45) : 0.88;
-        return random() < chance;
-      });
-      return { kicks, snares, hats };
-    });
-    return { pickup, anchor };
+  function bassRhythm(id, meter, groove, bar, n, anchor, pickup, random) {
+    const odd = bar % 2;
+    const slots = new Set([0]);
+    const add = i => slots.add(i);
+    const offbeats = [...meter.pulses.slice(1), n].map(i => i - 1);
+    switch (id) {
+      case 'house':
+      case 'trance':
+        // The downbeat root still guides the drone and singer. The synth
+        // enters between kicks, with a rolling subdivision in trance.
+        offbeats.forEach(add);
+        break;
+      case 'deep':
+        add(offbeats[0]);
+        add(offbeats.at(-2));
+        if (odd) add(n - 1);
+        break;
+      case 'garage':
+        add(pickup);
+        add(anchor);
+        if (odd) add(n - 1);
+        break;
+      case 'breaks':
+        groove.drums[bar].kicks.forEach((hit, i) => { if (hit) add(i); });
+        add(pickup);
+        break;
+      case 'down':
+        if (odd || random() < 0.36) add(anchor);
+        break;
+      case 'dnb':
+        // Long sub notes straddle the quick break. Answer the second kick.
+        add(odd ? pickup : Math.min(n - 1, anchor + 1));
+        break;
+      case 'synthwave':
+        range(n).forEach(add);
+        break;
+      case 'techno':
+        for (let i = 1; i < n; i++) if ((i + bar * n) % 3 !== groove.bellOffset % 3) add(i);
+        break;
+      case 'acid':
+        // Leave a hole in the sequence for the answer. The chosen accents
+        // and slides recur across phrases, even as the roots move.
+        for (let i = 1; i < n; i++) {
+          if (i === (odd ? anchor : pickup)) continue;
+          if (groove.bass[i] !== undefined || groove.chops[i] || (i % 2 && random() < 0.47)) add(i);
+        }
+        break;
+    }
+    const walk = odd && random() < (id === 'down' || id === 'techno' ? 0.18 : 0.44);
+    if (walk) add(n - 1);
+    return { steps: [...slots].sort((a, b) => a - b), walk };
   }
 
   // Give each call a characteristic pickup, rest or run. Keep the little
   // sixteenth-note pushes the same when another player repeats the call.
-  function call(random, beats, n, bpm) {
+  function call(random, beats, n, bpm, id) {
     const slots = beats.slice();
     const spaces = range(n - 1).filter(i => !slots.includes(i));
     if (bpm >= 168 && slots.length > 3) slots.splice(2, 1);
@@ -131,38 +191,58 @@ const webScore = (() => {
     } else if (slots.at(-1) < n - 2 && random() < 0.46) {
       for (let i = 0; i < slots.length; ++i) ++slots[i];
     }
+    if (['down', 'deep', 'techno', 'acid', 'dnb'].includes(id)) {
+      if (slots.length > 3) slots.splice(2, slots.length - 3);
+    } else if (id === 'trance' || id === 'synthwave') {
+      const run = range(n - 1).filter(i => !slots.includes(i));
+      if (bpm < 155 && run.length && random() < 0.64) {
+        slots.push(choose(random, run));
+        slots.sort((a, b) => a - b);
+      }
+    }
     const relaxed = slots.filter((p, i) => i && slots[i + 1] !== p + 1);
-    const late = bpm <= 140 && relaxed.length && random() < 0.54 ? choose(random, relaxed) : -1;
-    return { slots, late, leap: choose(random, [2, 2, 3, 3, 4, 5, 5, 7]) };
+    const rigid = ['techno', 'acid', 'trance', 'synthwave'].includes(id);
+    const late = !rigid && bpm <= 140 && relaxed.length && random() < 0.54 ? choose(random, relaxed) : -1;
+    const leaps = id === 'trance' || id === 'synthwave' ? [3, 4, 5, 7, 7]
+      : id === 'techno' || id === 'acid' ? [1, 2, 2, 3] : [2, 2, 3, 3, 4, 5, 5, 7];
+    return { slots, late, leap: choose(random, leaps) };
   }
 
-  function write(random, { tonic, scale, meter, bpm, stepsPerBar: n, groove, count, rhythm, leadShape, answer }) {
+  function write(random, { tonic, scale, meter, bpm, stepsPerBar: n, groove, count, rhythm, leadShape, answer, style }) {
     const { notes } = scale;
-    const palette = notes.map((_, degree) => chordFor(random, notes, degree));
-    const main = progression(random, notes, palette);
-    const contrast = progression(random, notes, palette, main);
-    const { pickup, anchor } = rhythmSection(random, meter, groove, n, bpm);
-    const center = 62 + Math.floor(random() * 11);
-    const pool = range(24).map(i => i + center - 11).filter(midi => notes.includes(interval(midi, tonic)));
+    const band = musicStyles[style];
+    const { id } = band;
+    groove.id = id;
+    const palette = notes.map((_, degree) => chordFor(random, notes, degree, band));
+    const main = progression(random, notes, palette, band);
+    const contrast = progression(random, notes, palette, band, main);
+    const { pickup, anchor } = styleDrums.write(id, random, meter, groove, n, bpm);
+    const center = band.center + Math.floor(random() * 9) - 3;
+    const pool = range(24).map(i => i + center - 11)
+      .filter(midi => midi >= 51 && midi <= 83 && notes.includes(interval(midi, tonic)));
     const degree = pitch => notes.indexOf(interval(pitch, tonic));
     const stable = (pitch, chord) => chord.degrees.includes(degree(pitch));
-    const bassCenter = 36 + Math.round(random() * 5);
+    const bassCenter = (['deep', 'garage', 'dnb', 'house', 'down'].includes(id) ? 32 : 36) + Math.round(random() * 5);
     const bassAt = (d, near) => {
       const note = tonic + notes[d];
       return bestOf([note - 24, note - 12, note, note + 12].filter(midi => midi >= 30 && midi <= 51),
         midi => -distance(midi, near) - 0.34 * distance(midi, bassCenter));
     };
     const contour = choose(random, [-1, 1]);
-    const opening = call(random, rhythm, n, bpm);
+    const opening = call(random, rhythm, n, bpm, id);
     function phrase(index, hook) {
       const roots = index < 2 ? main : index === 2 ? contrast
         : index === 3 ? [...main.slice(2), ...main.slice(0, 2)] : [...contrast.slice(2), ...contrast.slice(0, 2)];
       const changes = roots.map(root => palette[root]);
       const melodyCenter = center + (index === 0 ? 0 : choose(random, [-4, -2, 3, 5]));
-      const head = index < 2 ? opening : call(random, hookRhythm(random, meter, n, groove, bpm), n, bpm);
+      const head = index < 2 ? opening : call(random, hookRhythm(random, meter, n, groove, bpm), n, bpm, id);
       const landing = choose(random, [0, 1, 2]);
       const answerAt = [landing];
-      if (random() < 0.78) answerAt.push(choose(random, [n - 4, n - 3, n - 2].filter(p => p > landing)));
+      const density = id === 'techno' || id === 'acid' ? 0.28 : id === 'down' || id === 'dnb' ? 0.50 : 0.84;
+      if (random() < density) answerAt.push(choose(random, [n - 4, n - 3, n - 2].filter(p => p > landing)));
+      if ((id === 'trance' || id === 'synthwave') && answerAt.length === 2 && answerAt[1] - landing > 2) {
+        answerAt.splice(1, 0, landing + 2);
+      }
       const length = n * 4;
       const lead = new Array(length);
       const bass = new Array(length);
@@ -173,12 +253,7 @@ const webScore = (() => {
         const root = chord.root;
         voicings.push(voiceChord(tonic, notes, chord, voicings.at(-1) ?? [54, 60, 65]));
         const rootMidi = bassAt(root, previousBass);
-        const walk = bar % 2 === 1 && random() < 0.67;
-        const slots = new Set([0]);
-        if (anchor && (groove.feel !== 'flow' || bar % 2 === 0)) slots.add(anchor);
-        if (bar % 2 && (anchor || random() < 0.67)) slots.add(pickup);
-        if (walk) slots.add(n - 1);
-        const bassSteps = [...slots].sort((a, b) => a - b);
+        const { walk, steps: bassSteps } = bassRhythm(id, meter, groove, bar, n, anchor, pickup, random);
         bassSteps.forEach((pos, i) => {
           let midi = rootMidi;
           if (pos && walk && pos === n - 1) {
@@ -186,7 +261,15 @@ const webScore = (() => {
             const candidates = notes.map((_, d) => bassAt(d, next));
             midi = bestOf(candidates, m => -distance(distance(m, next), 2)
               - 0.3 * distance(m, rootMidi) - 2 * (m === rootMidi) + random());
-          } else if (pos && random() < 0.62) {
+          } else if (pos && id === 'synthwave') {
+            // Keep octave pulses in the bass register, with occasional fifths.
+            if (pos % 2) midi += midi <= 39 ? 12 : midi >= 42 ? -12 : 0;
+            else if (bar % 2 && pos === anchor) midi = bassAt(chord.core.at(-1), rootMidi);
+          } else if (pos && id === 'acid') {
+            const role = groove.bass[pos] ?? groove.chops[pos]?.role ?? 0;
+            midi = bassAt(chord.core[role % chord.core.length], rootMidi);
+            if (role === 1 && midi <= 39) midi += 12;
+          } else if (pos && random() < (['garage', 'breaks'].includes(id) ? 0.53 : 0.21)) {
             midi = bassAt(choose(random, chord.core.slice(1)), rootMidi);
           }
           bass[n * bar + pos] = { midi, degree: degree(midi), spacing: (bassSteps[i + 1] ?? n) - pos };
@@ -335,6 +418,11 @@ const webScore = (() => {
     const first = theme.returns === 0;
     const order = first ? [theme, others.shift(), theme] : [others.shift(), theme];
     while (others.length) order.push(...others.splice(Math.floor(random() * others.length), 1));
+    // Leave room for the rhythm section to build on a repeating figure.
+    const build = ['deep', 'techno', 'house', 'trance', 'acid'].includes(groove.id);
+    const refrain = ['breaks', 'dnb', 'synthwave'].includes(groove.id);
+    if (build) order.splice(1, 0, order[0]);
+    if (refrain && order.length >= 4) order.splice(-1, 0, theme);
     if (!first) {
       if (random() < 0.55) order.push(order.at(-1));
       if (random() < 0.4) order.push(choose(random, motifs.slice(1)));
@@ -352,7 +440,8 @@ const webScore = (() => {
         : index === breakAt ? (stripped ? 0 : 1) : index === 2 && first ? 3 : 2;
       const transpose = !finale && variation && random() < 0.45 ? motif.lift : 0;
       const trade = !finale && variation > 0 && random() < 0.55;
-      const sparse = !first && !last && energy < 3 && random() < 0.42;
+      const sparse = first && build && index === 0
+        || (!first && !last && energy < 3 && random() < (['techno', 'acid', 'down'].includes(groove.id) ? 0.67 : 0.33));
       const solo = !first && !last && (index === 0 || random() < 0.42);
       const lead = solo ? improvise(motif, scale, transpose, random) : motif.lead;
       const bassLead = !first && !last && index === 0 && variation % 2 === 1;

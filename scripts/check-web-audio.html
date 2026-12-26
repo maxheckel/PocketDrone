@@ -4,6 +4,7 @@
 <pre id="log">Rendering eleven minutes of stereo audio offline…</pre>
 <script src="../public/signal-city.js"></script>
 <script src="../public/synth.js"></script>
+<script src="../public/style-drums.js"></script>
 <script src="../public/web-score.js"></script>
 <script src="../public/performance.js"></script>
 <script src="../public/song-player.js"></script>
@@ -48,12 +49,13 @@ async function render() {
     setScene(scene, at) {
       if (previous) {
         const { song, stepsPerBar } = previous.scene;
+        check(scene.style !== previous.scene.style, 'Repeated style');
         const bars = song.clock / stepsPerBar;
         check(at - previous.at >= 300 && at - previous.at <= 900.2, 'Song duration out of range');
         check(bars % composer.phraseBars === 0 && song.sections.at(-1).finale, 'Missed the final phrase');
       }
       previous = { scene, at };
-      log('Song ' + (++songs) + ' at ' + at.toFixed(2) + 's, ' + scene.bpm + ' BPM, ' + scene.scale.name);
+      log('Song ' + (++songs) + ' at ' + at.toFixed(2) + 's, ' + musicStyles[scene.style].name + ', ' + scene.bpm + ' BPM, ' + scene.scale.name);
     },
     queueBeat() { beats++; },
     setWord() { lyrics++; }

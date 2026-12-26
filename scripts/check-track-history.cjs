@@ -17,7 +17,7 @@ function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generat
     clearTimeout() { tick = undefined; }
   });
   for (const name of ['signal-city', 'signal-weather', 'signal-landscapes', 'signal-horizons',
-    'signal-terrain', 'signal-flock', 'synth', 'web-score', 'performance', 'track-history', 'song-player']) {
+    'signal-terrain', 'signal-flock', 'synth', 'style-drums', 'web-score', 'performance', 'track-history', 'song-player']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../public', name + '.js'), 'utf8'), app);
   }
   vm.runInContext('Math.random = cityRandom(' + seed + ')', app);
@@ -88,9 +88,45 @@ assert.equal(earlier.tracks[0].landscape.seed >>> 0, 0x86ff9f81);
 earlier.player.randomize();
 assert.match(earlier.location.hash, /^#song=2\./);
 
+// The original v2 links contain nine exclusions, without the previous style.
+const oldV2 = '#song=2.m1.8910febb.77446852.7251d1003.86ff9f81.07310012';
+const styles = openTab(oldV2);
+const originalStyle = snapshot(styles.tracks[0]);
+assert.equal(styles.location.hash, oldV2);
+assert.equal(styles.history.fromURL().previous.style, undefined);
+const { scaleOptions: styleScales, timeSignatures: styleMeters } =
+  vm.runInContext('({ scaleOptions, timeSignatures })', styles.app);
+function checkStylePreview(fixed) {
+  const expected = { ...styles.player.previewSettings(fixed), ...fixed };
+  styles.player.applySettings(fixed);
+  const current = styles.tracks.at(-1);
+  assert.equal(current.scene.style, expected.style);
+  assert.equal(current.scene.bpm, expected.bpm);
+  assert.equal(current.scene.tonic, 36 + expected.key);
+  assert.equal(current.scene.scale, styleScales[expected.scale]);
+  assert.equal(current.scene.meter, styleMeters[expected.meter]);
+  assert.deepEqual({ ...styles.history.fromURL().fixed }, fixed);
+  assert.equal(snapshot(openTab(styles.location.hash).tracks[0]), snapshot(current));
+}
+// Zero is Deep house, even on its own. Switching to Drum & bass should change the
+// auto fields without moving the pinned key or the original random seed.
+checkStylePreview({ style: 0 });
+assert.equal(styles.location.hash, oldV2 + '.----0');
+const deep = styles.tracks.at(-1).scene;
+assert.equal(deep.song.groove.id, 'deep');
+const dnb = { style: 8, key: 11 };
+const preview = styles.player.previewSettings(dnb);
+assert.notEqual(preview.bpm, deep.bpm);
+assert.equal(styles.tracks.at(-1).scene, deep);
+checkStylePreview(dnb);
+assert.equal(styles.tracks.at(-1).scene.song.groove.id, 'dnb');
+checkStylePreview({});
+assert.equal(styles.location.hash, oldV2);
+assert.equal(snapshot(styles.tracks.at(-1)), originalStyle);
+
 // Pin an automatic change with a low lead, two previous articulations and a delayed vocal entrance.
 const nativeTab = hash => openTab(hash, null, 1, 'mixed', true, false);
-const fixture = nativeTab('#song=2.m1.8910febb.77446852.7251d1003.86ff9f81.07310012');
+const fixture = nativeTab(oldV2);
 const { scene, landscape, firstRoll } = fixture.tracks[0];
 // The added vocalist must not move any of the existing musical or landscape choices.
 const { singer, lengthRoll, ...originalScore } = scene;
@@ -124,6 +160,8 @@ assert.equal(tracks.length, 2);
 assert.equal(tracks[1].manual, false);
 const secondHash = location.hash;
 assert.match(secondHash, /^#song=2\.g1\./);
+assert.notEqual(tracks[1].scene.style, first.style);
+assert.equal(history.fromURL().previous.style, first.style);
 assert.notEqual(tracks[1].scene.lead.style, first.lead.style);
 assert.notEqual(tracks[1].scene.bass.style, first.bass.style);
 assert.notDeepEqual(tracks[1].scene.singer, first.singer);
@@ -173,14 +211,14 @@ assert.equal(restored.previous(), undefined);
 const code = secondHash.slice('#song='.length);
 assert.equal(app.encodeSong(app.decodeSong(code)), code);
 for (const bad of [null, '', code.slice(1), '3' + code.slice(1), code + 'x', code.slice(0, -8) + 'zzzzzzzz',
-  ...['zzzzzzz00', '0000001', '000000114', '000000401'].map(avoid =>
-    code.replace(/\.[0-9a-z]{9}\./, '.' + avoid + '.')), '0'.repeat(5000)]) {
+  ...['zzzzzzz00', '0000001', '000000114', '000000401', '000000100z'].map(avoid =>
+    code.replace(/\.[0-9a-z]{10}\./, '.' + avoid + '.')), '0'.repeat(5000)]) {
   assert.equal(app.decodeSong(bad), undefined);
 }
 assert.match(openTab('#song=malformed').location.hash, /^#song=2\./);
 
 // A listener can choose a tempo before the first Play gesture. The other
-// three settings, instrument mode and landscape must still match the link.
+// settings, instrument mode and landscape must still match the link.
 const editor = openTab(firstHash, null, 93, 'presets', false);
 const { defaults } = editor.player.settings;
 assert.equal(defaults.bpm, first.bpm);
@@ -190,6 +228,7 @@ assert.equal(editor.tracks.length, 0);
 editor.player.setPlaying(true);
 const edited = editor.tracks[0];
 assert.equal(edited.scene.bpm, bpm);
+assert.equal(edited.scene.style, first.style);
 assert.equal(edited.scene.tonic, first.tonic);
 assert.equal(edited.scene.scale.name, first.scale.name);
 assert.equal(edited.scene.meter.numerator, first.meter.numerator);
@@ -217,25 +256,42 @@ editor.player.applySettings({});
 assert.equal(editor.location.hash, firstHash);
 assert.equal(snapshot(editor.tracks.at(-1)), original);
 
-// Hold the same meter and scale across both kinds of song change, even
-// though the unconstrained composer ordinarily avoids the previous choices.
-const high = { bpm: 240, key: 11, scale: 16, meter: 4 };
+// Pin every field at its maximum, then check both kinds of song change.
+const high = { bpm: 240, key: 11, scale: 16, meter: 4, style: 9 };
 editor.player.setPlaying(true);
 editor.player.applySettings(high);
 editor.player.randomize();
+assert.equal(snapshot(openTab(editor.location.hash).tracks[0]), snapshot(editor.tracks.at(-1)));
 editor.finishSong();
 const newSongs = editor.tracks.slice(-3);
 assert.equal(new Set(newSongs.map(track => track.firstRoll)).size, 3);
 for (const { scene } of newSongs) {
+  assert.equal(scene.style, high.style);
   assert.equal(scene.bpm, high.bpm);
   assert.equal(scene.tonic, 47);
   assert.equal(scene.scale.name, 'Double harmonic');
   assert.equal(scene.stepsPerBar, 7);
   assert(scene.song.motifs.every(motif => motif.length % 7 === 0));
 }
+assert.match(editor.location.hash, /\.240-11-16-4-9$/);
+assert.deepEqual({ ...editor.history.fromURL().fixed }, high);
+assert.equal(editor.history.fromURL().previous.style, high.style);
 assert.equal(snapshot(openTab(editor.location.hash).tracks[0]), snapshot(newSongs.at(-1)));
-for (const suffix of ['47---', '241---', '120.5---', '100-12--', '--17-', '---5', '---', '240-11-16-4-0']) {
+for (const suffix of ['47---', '241---', '120.5---', '100-12--', '--17-', '---5', '---', '240-11-16-4-10', '----', '---0-0-0']) {
   assert.equal(app.decodeSong(code + '.' + suffix), undefined);
+}
+
+// Auto excludes the style just heard. A fresh tab has only the link to
+// reconstruct this exclusion, including when the previous style was Deep house.
+editor.player.applySettings({});
+for (let i = 0; i < 24; i++) {
+  const previousStyle = editor.tracks.at(-1).scene.style;
+  if (i % 2) editor.player.randomize();
+  else editor.finishSong();
+  const next = editor.tracks.at(-1);
+  assert.notEqual(next.scene.style, previousStyle);
+  assert.equal(editor.history.fromURL().previous.style, previousStyle);
+  assert.equal(snapshot(openTab(editor.location.hash).tracks[0]), snapshot(next));
 }
 
 // Exercise every key, scale and meter combination, cycling through the
@@ -272,4 +328,4 @@ for (const key of names.keys()) {
   }
 }
 console.log(`Checked ${combinations} key, scale and time signature combinations at ${minBpm}–${maxBpm} BPM.`);
-console.log('Shared links, editor choices, timing, automatic changes, paused navigation, reload and 20-track limit passed.');
+console.log('Shared links, style previews, pinned settings, automatic changes, paused navigation, reload and 20-track limit passed.');

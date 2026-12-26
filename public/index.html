@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101110">
   <title>Pocket Drone — Procedural Audio Console</title>
-  <link rel="stylesheet" href="preview.css?v=4">
+  <link rel="stylesheet" href="preview.css?v=5">
 </head>
 <body>
   <main class="shell">
@@ -32,6 +32,7 @@
       </div>
       <button class="scene" id="edit-song" type="button" aria-haspopup="dialog" aria-controls="song-editor">
         <span class="visually-hidden">Edit song settings</span>
+        <span class="readout"><small>Style</small><span id="scene-style">—</span></span>
         <span class="readout"><small>BPM</small><span id="scene-tempo">—</span></span>
         <span class="readout"><small>Meter</small><span id="scene-meter">—</span></span>
         <span class="readout"><small>Key</small><span id="scene-key">—</span></span>
@@ -52,6 +53,10 @@
           </button>
         </header>
         <p id="editor-hint">Fixed values carry over to new songs.</p>
+        <fieldset data-setting="style" class="select-setting">
+          <legend><label for="edit-style">Style</label></legend>
+          <select id="edit-style" name="style"></select>
+        </fieldset>
         <fieldset data-setting="bpm">
           <legend><label for="edit-bpm">Tempo <span id="tempo-bounds"></span></label></legend>
           <div class="tempo-control">
@@ -67,7 +72,7 @@
           <legend>Key</legend>
           <div id="key-choices" class="choices"></div>
         </fieldset>
-        <fieldset data-setting="scale">
+        <fieldset data-setting="scale" class="select-setting">
           <legend><label for="edit-scale">Scale</label></legend>
           <select id="edit-scale" name="scale"></select>
         </fieldset>
@@ -87,12 +92,13 @@
 <script src="signal-moon.js"></script>
 <script src="signal-flock.js"></script>
 <script src="visualizer.js?v=6"></script>
-<script src="synth.js?v=21"></script>
-<script src="web-score.js?v=2"></script>
-<script src="performance.js?v=2"></script>
-<script src="song-player.js?v=8"></script>
-<script src="track-history.js?v=4"></script>
-<script src="song-editor.js?v=1"></script>
+<script src="synth.js?v=23"></script>
+<script src="style-drums.js?v=2"></script>
+<script src="web-score.js?v=4"></script>
+<script src="performance.js?v=4"></script>
+<script src="song-player.js?v=9"></script>
+<script src="track-history.js?v=5"></script>
+<script src="song-editor.js?v=2"></script>
 <script src="media-keys.js?v=2"></script>
 <script>
 const audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -122,7 +128,7 @@ let suspending;
 function updateMediaMetadata(scene) {
   if (navigator.mediaSession && window.MediaMetadata) {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: `${names[scene.tonic % 12]} ${scene.scale.name} · ${scene.bpm} BPM · ${scene.meter.numerator}/${scene.meter.denominator}`,
+      title: `${musicStyles[scene.style].name} · ${names[scene.tonic % 12]} ${scene.scale.name} · ${scene.bpm} BPM · ${scene.meter.numerator}/${scene.meter.denominator}`,
       artist: 'Pocket Drone'
     });
   }

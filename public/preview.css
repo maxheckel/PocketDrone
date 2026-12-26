@@ -229,7 +229,7 @@ canvas {
   background: var(--acid);
   clip-path: polygon(0 100%,0 40%,12% 40%,12% 10%,25% 10%,25% 0,75% 0,75% 10%,88% 10%,88% 40%,100% 40%,100% 100%,0 100%,25% 40%,75% 40%,75% 20%,25% 20%,25% 40%);
 }
-#scene-scale { font-size: .83rem; align-self: center; }
+#scene-style, #scene-scale { font-size: .83rem; align-self: center; }
 .scene svg {
   box-sizing: content-box;
   padding: .55rem;
@@ -316,8 +316,16 @@ canvas {
   border-radius: 2px;
   min-height: 2.75rem;
 }
-#song-editor select, .choices, .tempo-control { clear: both; width: 100%; }
-#song-editor select { display: block; padding: .35rem .6rem; cursor: pointer; }
+.choices, .tempo-control { clear: both; width: 100%; }
+.select-setting legend { width: 3rem; }
+.select-setting .setting-mode { width: 4.5rem; justify-content: end; }
+#song-editor select {
+  display: block;
+  width: calc(100% - 7.5rem);
+  height: 2.75rem;
+  padding: .35rem .4rem;
+  cursor: pointer;
+}
 .tempo-control { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: 1rem; }
 #edit-bpm { min-width: 0; padding: .3rem; text-align: center; }
 #edit-bpm:user-invalid { border-color: #ff9976; }
@@ -396,7 +404,7 @@ canvas {
 #all-auto { padding: 0; border: 0; background: transparent; color: var(--text); }
 #apply-song { padding-inline: 1.5rem; min-width: 7rem; }
 
-@media (max-width: 820px) {
+@media (max-width: 960px) {
   .controls {
     grid-template-columns: 1fr auto;
     grid-template-areas: "transport scene" "meter meter";
@@ -407,25 +415,35 @@ canvas {
   .scene { grid-area: scene; }
   .readout { padding-inline-end: .5rem; font-size: 1rem; grid-template-rows: auto 1.25rem; }
   .readout + .readout { padding-inline-start: .5rem; }
-  #scene-scale { font-size: .72rem; }
+  #scene-style, #scene-scale { font-size: .72rem; }
   #song-editor { bottom: 7.2rem; max-height: calc(100svh - 8rem); }
   .transport button { padding-right: .5rem; font-size: .68rem; gap: .3rem; }
   .transport-icon { width: 1.3rem; height: 1.3rem; }
   .play { min-width: 4.45rem; }
 }
-@media (max-width: 560px) {
+@media (max-width: 660px) {
   .controls { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "transport meter" "scene scene"; }
   .scene { justify-self: stretch; justify-content: space-between; }
   .meter-readout { font-size: .55rem; letter-spacing: 0; }
   .level-meter { gap: 1px; }
   #song-editor { padding-inline: .9rem; }
 }
+@media (max-width: 445px) {
+  .readout { padding-inline-end: .2rem; align-self: stretch; grid-template-rows: auto 1fr; }
+  .readout + .readout { padding-inline-start: .2rem; }
+  .readout small { font-size: .55rem; letter-spacing: .03em; }
+  .readout.fixed small::after { margin-inline-start: .14rem; width: 6px; height: 8px; }
+  #scene-style, #scene-scale { white-space: normal; }
+  .scene svg { padding: .38rem; }
+}
 @media (max-width: 365px) {
-  .readout { padding-inline-end: .25rem; }
-  .readout + .readout { padding-inline-start: .25rem; }
-  .readout small { font-size: .55rem; }
+  #scene-style, #scene-scale { font-size: .68rem; }
+  .readout { padding-inline-end: .1rem; }
+  .readout + .readout { padding-inline-start: .1rem; }
+  .scene svg { padding: .25rem; }
   .meter-readout span:first-child { display: none; }
   .meter-readout { justify-content: end; }
+  #song-editor #edit-scale { clear: both; width: 100%; }
   #meter-choices span { gap: 1px; }
   #key-choices .accidental { width: 80%; }
 }
@@ -433,6 +451,6 @@ canvas {
   #song-editor :is(button, legend, select, input[type="number"]) { min-height: 3rem; }
   #key-choices .accidental { min-width: min(2.75rem, 86%); }
 }
-@media (max-height: 680px) {
+@media (max-height: 704px), (pointer: coarse) and (max-height: 768px) {
   #song-editor { bottom: .75rem; max-height: calc(100svh - 1.5rem); }
 }

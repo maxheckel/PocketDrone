@@ -113,15 +113,19 @@ function createSongPlayer(audio, analyser, monitor, voiceMode = 'mixed', trackHi
 
   return {
     get hasScene() { return Boolean(scene); },
+    previewSettings(fixed) {
+      return composer.randomSongSettings(recipe.previous, cityRandom(recipe.scoreSeed), fixed);
+    },
     get settings() {
       if (!recipe) return;
-      return { defaults: composer.randomSongSettings(recipe.previous, cityRandom(recipe.scoreSeed)), fixed: { ...recipe.fixed } };
+      return { defaults: this.previewSettings(recipe.fixed), fixed: { ...recipe.fixed } };
     },
     applySettings(fixed) {
       if (!recipe || !validSongSettings(fixed)) return;
       const { defaults } = this.settings;
+      const next = this.previewSettings(fixed);
       const changed = Object.keys(defaults).some(name =>
-        (fixed[name] ?? defaults[name]) !== (recipe.fixed[name] ?? defaults[name]));
+        (fixed[name] ?? next[name]) !== (recipe.fixed[name] ?? defaults[name]));
       recipe = { ...recipe, fixed: { ...fixed } };
       if (!scene) return;
       // Locking the current values alone shouldn't interrupt playback or add

@@ -5,16 +5,17 @@ function setupSongEditor(player, requestPlayback) {
   const modes = {};
   const meterName = meter => `${meter.numerator}/${meter.denominator}`;
   const readouts = {
+    style: document.querySelector('#scene-style'),
     bpm: document.querySelector('#scene-tempo'), meter: document.querySelector('#scene-meter'),
     key: document.querySelector('#scene-key'), scale: document.querySelector('#scene-scale')
   };
-  let defaults;
 
   for (const input of [fields.bpm, fields.slider]) {
     input.min = minBpm;
     input.max = maxBpm;
   }
   document.querySelector('#tempo-bounds').textContent = `${minBpm}–${maxBpm} BPM`;
+  musicStyles.forEach(({ name }, index) => fields.namedItem('style').add(new Option(name, index)));
   scaleOptions.forEach(({ name }, index) => fields.scale.add(new Option(name, index)));
 
   function addChoice(name, index, text) {
@@ -54,7 +55,21 @@ function setupSongEditor(player, requestPlayback) {
     return label;
   });
 
+  function fixedChoices() {
+    const fixed = {};
+    for (const name of Object.keys(modes)) {
+      if (isFixed(name)) fixed[name] = Number(fields.namedItem(name).value);
+    }
+    return fixed;
+  }
+
   function preview() {
+    // Let a pending style update the auto fields without replacing any
+    // choices the listener pinned, even if a new song starts mid-edit.
+    const defaults = player.previewSettings(fixedChoices());
+    for (const name of Object.keys(modes)) {
+      if (!isFixed(name)) fields.namedItem(name).value = defaults[name];
+    }
     const scale = scaleOptions[fields.scale.value];
     keys.forEach((key, pitch) => {
       key.classList.toggle('in-scale', scale.notes.includes((pitch - fields.key.value + 12) % 12));
@@ -72,7 +87,6 @@ function setupSongEditor(player, requestPlayback) {
     const button = modes[name];
     button.setAttribute('aria-pressed', fixed);
     button.textContent = fixed ? 'Fixed' : 'Auto';
-    if (!fixed) fields[name].value = defaults[name];
   }
 
   for (const group of form.querySelectorAll('fieldset')) {
@@ -91,16 +105,14 @@ function setupSongEditor(player, requestPlayback) {
 
   function refresh() {
     const settings = player.settings;
-    defaults = settings.defaults;
-    const values = { ...defaults, ...settings.fixed };
+    const values = { ...settings.defaults, ...settings.fixed };
+    readouts.style.textContent = musicStyles[values.style].name;
     readouts.bpm.textContent = values.bpm;
     readouts.meter.textContent = meterName(timeSignatures[values.meter]);
     readouts.key.textContent = names[values.key];
     readouts.scale.textContent = scaleOptions[values.scale].name;
     for (const [name, value] of Object.entries(readouts)) {
       value.parentElement.classList.toggle('fixed', name in settings.fixed);
-      // If the track advances mid-edit, keep the listener's pending choices.
-      if (dialog.open && !isFixed(name)) fields[name].value = defaults[name];
     }
     if (dialog.open) preview();
     document.querySelector('#apply-song').textContent = player.hasScene ? 'Apply' : 'Apply & play';
@@ -108,7 +120,7 @@ function setupSongEditor(player, requestPlayback) {
 
   function loadChoices(fixed) {
     for (const name of Object.keys(modes)) {
-      fields[name].value = fixed[name] ?? defaults[name];
+      if (name in fixed) fields.namedItem(name).value = fixed[name];
       setMode(name, name in fixed);
     }
     preview();
@@ -135,11 +147,7 @@ function setupSongEditor(player, requestPlayback) {
     preview();
   });
   form.addEventListener('submit', event => {
-    const fixed = {};
-    for (const name of Object.keys(modes)) {
-      if (isFixed(name)) fixed[name] = Number(fields[name].value);
-    }
-    player.applySettings(fixed);
+    player.applySettings(fixedChoices());
     refresh();
     if (!player.hasScene) requestPlayback(event);
   });

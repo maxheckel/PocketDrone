@@ -5,18 +5,39 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const app = vm.createContext({});
-for (const file of ['signal-city', 'synth', 'web-score', 'performance']) {
+for (const file of ['signal-city', 'synth', 'style-drums', 'web-score', 'performance']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public', file + '.js'), 'utf8'), app);
 }
-const { webComposer, webScore, names, scaleOptions, timeSignatures, minBpm, maxBpm } =
-  vm.runInContext('({ webComposer, webScore, names, scaleOptions, timeSignatures, minBpm, maxBpm })', app);
+const { webComposer, webScore, names, scaleOptions, timeSignatures, musicStyles, minBpm, maxBpm } =
+  vm.runInContext('({ webComposer, webScore, names, scaleOptions, timeSignatures, musicStyles, minBpm, maxBpm })', app);
 
+// Style indices are part of the share URL. Keep the original House slot and
+// its seeded 4/4 score, including the next roll used by the rest of the player.
+assert.deepEqual(Array.from(musicStyles, style => style.id),
+  ['deep', 'garage', 'techno', 'breaks', 'down', 'trance', 'synthwave', 'house', 'dnb', 'acid']);
+const houseRandom = app.cityRandom(41);
+const house = webComposer.randomScene(null, 0, 'mixed', houseRandom,
+  { style: 7, key: 0, scale: 3, bpm: 126, meter: 1 }).song;
+const notes = part => Array.from(part, note => note?.midi ?? '-').join(' ');
+assert.equal(notes(house.motifs[0].lead), '- 70 67 68 - - 70 - - - 67 - 70 - - - - 70 74 77 - - 74 - - - 70 - 72 - - -');
+assert.equal(notes(house.motifs[0].bass), '36 36 - 36 - 36 - 36 31 31 - 31 - 38 - 32 34 34 - 34 - 34 - 41 38 38 - 38 - 41 - 38');
+const hits = part => part.map(on => on ? 'x' : '-').join('');
+assert.deepEqual(Array.from(house.groove.drums, bar => [bar.kicks, bar.snares, bar.hats, bar.accents].map(hits).join(' ')), [
+  'x-x-x-x- -------- -x-x-x-x --x---x-',
+  'x-x-x-x- -------- xx-x-x-x --x---x-',
+  'x-x-x-x- -------- -x-x-x-x --x---x-',
+  'x-x-x-x- -------- -x-xxx-x --x---x-'
+]);
+assert.equal(houseRandom(), 0.05207289825193584);
+
+const fourOnTheFloor = new Set(['deep', 'techno', 'trance', 'house', 'acid']);
 const hooks = new Set(), feels = new Set(), transpositions = new Set();
 const tempos = new Set(), scales = new Set(), meters = new Set(), keys = new Set();
 const opening = (motif, n) => motif.lead.slice(0, n).flatMap((note, pos) => [[pos, note.midi]]);
 function check(scene, random) {
   const { song, bpm, stepsPerBar: n, scale, tonic } = scene;
   const { motifs, groove } = song;
+  assert.equal(groove.id, musicStyles[scene.style].id);
   const inScale = midi => scale.notes.includes(((midi - tonic) % 12 + 12) % 12);
   assert(Number.isInteger(bpm) && bpm >= minBpm && bpm <= maxBpm);
   assert(motifs.length >= 3 && motifs.length <= 5);
@@ -26,7 +47,10 @@ function check(scene, random) {
   hooks.add(JSON.stringify(hook.map(([pos, pitch]) => [pos, pitch - hook[0][1]])));
   feels.add(groove.feel);
   for (const bar of groove.drums) {
-    assert(bar.kicks[0]);
+    assert(bar.kicks[0], groove.id);
+    if (fourOnTheFloor.has(groove.id)) {
+      assert(bar.kicks.every((kick, i) => kick === scene.meter.pulses.includes(i)), groove.id);
+    }
     assert(!bar.snares.some((hit, i) => hit && bar.kicks[i]));
     for (const part of Object.values(bar)) assert.equal(part.length, n);
   }
@@ -101,7 +125,9 @@ for (const key of names.keys()) {
   for (const scale of scaleOptions.keys()) {
     for (const meter of timeSignatures.keys()) {
       const bpm = minBpm + count % (maxBpm - minBpm + 1);
-      const fixed = { key, scale, meter, bpm };
+      // Every style must handle every scale/meter combination at a manual tempo.
+      const style = key % musicStyles.length;
+      const fixed = { key, scale, meter, bpm, style };
       const seed = Math.imul(0x9e3779b1, ++count);
       const compose = () => webComposer.randomScene(null, 0, 'mixed', app.cityRandom(seed), fixed);
       const scene = compose();
@@ -109,12 +135,14 @@ for (const key of names.keys()) {
       assert.equal(scene.scale, scaleOptions[scale]);
       assert.equal(scene.meter, timeSignatures[meter]);
       assert.equal(scene.bpm, bpm);
+      assert.equal(scene.style, style);
       assert.deepEqual(compose(), scene);
       check(scene, app.cityRandom(~seed));
     }
   }
 }
 let previous;
+const styles = new Set();
 const rng = app.cityRandom(294819);
 for (let i = 0; i < 500; i++) {
   const seed = rng() * 2 ** 32;
@@ -124,6 +152,11 @@ for (let i = 0; i < 500; i++) {
   assert.equal(scene.tonic, 36 + defaults.key);
   assert.equal(scene.scale, scaleOptions[defaults.scale]);
   assert.equal(scene.meter, timeSignatures[defaults.meter]);
+  assert.equal(scene.style, defaults.style);
+  assert.notEqual(scene.style, previous?.style);
+  const { tempo: [lo, hi], id } = musicStyles[scene.style];
+  assert(scene.bpm >= lo && scene.bpm <= hi && lo >= 60 && hi <= 180, id);
+  styles.add(scene.style);
   assert.notEqual(scene.lead.style, previous?.lead.style);
   assert.notEqual(scene.bass.style, previous?.bass.style);
   tempos.add(scene.bpm);
@@ -133,12 +166,37 @@ for (let i = 0; i < 500; i++) {
   check(scene, app.cityRandom(~seed));
   previous = scene;
 }
+assert.equal(styles.size, musicStyles.length);
+// Isolate style from tempo and key. A new ensemble must change the actual
+// score, and one ensemble should still be capable of many different tunes.
+const patterns = new Set(), lines = new Set();
+for (const style of musicStyles.keys()) {
+  const fixed = { style, key: 0, meter: 1, scale: 3, bpm: 110 };
+  const hooks = new Set();
+  for (let seed = 0; seed < 20; ++seed) {
+    const { song } = webComposer.randomScene(null, 0, 'mixed', app.cityRandom(seed), fixed);
+    const line = part => JSON.stringify(song.motifs[0][part].map(note => note?.midi));
+    // Under identical settings the pulsing synthwave bass should stay much
+    // busier than the sustained sub notes underneath a drum & bass break.
+    const bassNotes = song.motifs[0].bass.filter(Boolean).length;
+    if (song.groove.id === 'synthwave') assert(bassNotes >= 24);
+    if (song.groove.id === 'dnb') assert(bassNotes <= 12);
+    hooks.add(line('lead'));
+    if (!seed) {
+      patterns.add(JSON.stringify(song.groove.drums));
+      lines.add(line('bass'));
+    }
+  }
+  assert(hooks.size >= 18);
+}
+assert.equal(patterns.size, musicStyles.length);
+assert(lines.size >= 8);
 assert.equal(keys.size, names.length);
 assert.equal(scales.size, scaleOptions.length);
 assert.equal(meters.size, timeSignatures.length);
-assert(tempos.size > 80 && Math.max(...tempos) > 200 && Math.min(...tempos) < 64);
+assert(tempos.size > 80 && Math.max(...tempos) >= 175 && Math.min(...tempos) < 65);
 assert.equal(feels.size, 4);
 assert.equal(transpositions.size, 3);
 assert(hooks.size > 1000);
-console.log(count, 'editor combinations and 500 random songs × 5 passes,', hooks.size,
+console.log(styles.size, 'styles,', count, 'editor combinations and 500 random songs × 5 passes,', hooks.size,
   'distinct opening rhythms and contours, all keys, scales, meters, feels and octave shifts.');
