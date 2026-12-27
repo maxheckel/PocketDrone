@@ -60,6 +60,7 @@ assert.deepEqual(Array.from(house.groove.drums, bar => [bar.kicks, bar.snares, b
 assert.equal(houseRandom(), 0.05207289825193584);
 
 const fourOnTheFloor = new Set(['deep', 'techno', 'trance', 'house', 'acid']);
+const flourishes = new Set(), syncopations = new Set();
 const hooks = new Set(), feels = new Set(), transpositions = new Set();
 const tempos = new Set(), scales = new Set(), meters = new Set(), keys = new Set();
 const opening = (motif, n) => motif.lead.slice(0, n).flatMap((note, pos) => [[pos, note.midi]]);
@@ -109,6 +110,8 @@ function check(scene, random) {
     }
   }
   const original = JSON.stringify(motifs.map(m => [m.lead, m.bass]));
+  const plan = webScore.flourishes(scene), replay = webScore.flourishes(scene);
+  let clock = 0, previous, lastBar = -Infinity;
   for (let pass = 0; pass < 5; pass++) {
     const { sections } = song;
     assert.equal(new Set(sections.map(s => s.motif)).size, motifs.length);
@@ -116,6 +119,51 @@ function check(scene, random) {
     if (!pass) assert(sections.some(s => !s.energy));
     else assert(sections.some(s => s.lead !== s.motif.lead));
     for (const [index, section] of sections.entries()) {
+      for (let bar = 0; bar < 4; ++bar, ++clock) {
+        song.clock = clock * n;
+        const singing = clock % 13 === 6;
+        const fill = plan(section, bar, singing);
+        assert.deepEqual(replay(section, bar, singing), fill);
+        if (!fill) continue;
+        const { kind, cut, notes, late } = fill;
+        assert(!singing && section.energy && !section.finale);
+        assert(!(section.bassLead && bar % 2 === 0) && !(section.sparse && bar < 2));
+        assert(clock >= 2 && clock - lastBar >= (groove.chill ? 5 : 3));
+        assert.notEqual(kind, previous);
+        previous = kind;
+        lastBar = clock;
+        flourishes.add(kind);
+        if (late !== -1) {
+          assert(!groove.chill && bpm <= 160 && notes[late] && [n - 3, n - 2].includes(late));
+          syncopations.add(kind);
+        }
+        const pitches = notes.filter(Boolean);
+        assert(pitches.length && pitches.every(inScale));
+        if (kind === 'walk') {
+          assert(bar < 3 && pitches.every(p => p >= 30 && p <= 51));
+          const root = section.bass[(bar + 1) * n].midi;
+          const approach = [...pitches, root];
+          for (let i = 1; i < approach.length; ++i) {
+            const diff = approach[i] - approach[i - 1];
+            assert(diff * (root - pitches[0]) > 0);
+            for (let j = 1; j < Math.abs(diff); ++j) assert(!inScale(approach[i] - Math.sign(diff) * j));
+          }
+        } else {
+          assert(pitches.every(p => section.motif.voicings[bar].some(tone => (p - tone) % 12 === 0)));
+        }
+        if (kind === 'break') {
+          assert(!groove.chill && cut === scene.meter.pulses.at(-1) && pitches.length === 1 && notes[n - 1]);
+        } else if (kind === 'duet') {
+          assert(pitches.length <= 2);
+          notes.forEach((tone, i) => {
+            const lead = section.lead[bar * n + i].midi + section.transpose;
+            assert([3, 4, 5, 7, 8, 9].includes(Math.abs(lead - tone)));
+          });
+        } else {
+          assert(cut === n - 3 && notes[cut] && notes[n - 1]);
+          assert(pitches.length === 2 || (!groove.chill && pitches.length === 3));
+        }
+      }
       transpositions.add(section.transpose);
       section.lead.forEach(({ midi, spacing }, step) => {
         const pitch = midi + section.transpose;
@@ -147,6 +195,9 @@ function check(scene, random) {
   assert.equal(ending.at(-1).motif, motifs[0]);
   assert.equal(ending.at(-1).lead, motifs[0].lead);
   assert(ending.at(-1).finale);
+  song.clock += n * 12;
+  assert.equal(plan(ending.at(-1), 1, false), undefined);
+  song.clock = 0;
 }
 
 let count = 0;
@@ -200,6 +251,8 @@ for (let i = 0; i < 500; i++) {
   previous = scene;
 }
 assert.equal(styles.size, musicStyles.length);
+assert.deepEqual(flourishes, new Set(['duet', 'break', 'answer', 'cascade', 'walk']));
+assert.deepEqual(syncopations, new Set(['answer', 'cascade', 'walk']));
 assert(relaxed > 80 && relaxed < 230, 'Relaxed performances should be a minority');
 console.log(relaxed, 'of 500 automatic tracks use the relaxed arrangement.');
 // Isolate style from tempo and key. A new ensemble must change the actual

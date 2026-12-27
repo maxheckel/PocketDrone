@@ -512,5 +512,91 @@ const webScore = (() => {
     });
   }
 
-  return { settings, write, arrange, sing };
+  // Give one gesture a little more weight for this song. A separate random
+  // stream keeps its entrances independent of how many oscillators played.
+  function flourishes(scene) {
+    const { stepsPerBar: n, song, meter, scale, tonic } = scene;
+    const { chill, id } = song.groove;
+    const random = cityRandom((scene.lengthRoll * 2 ** 32) ^ 0x6ae1d8b3);
+    const rhythm = cityRandom((scene.lengthRoll * 2 ** 32) ^ 0x213b1e5f);
+    const favorites = {
+      deep: 'duet', house: 'walk', down: 'duet', garage: 'answer', trance: 'cascade',
+      acid: 'walk', techno: 'break', dnb: 'answer', breaks: 'break', synthwave: 'cascade'
+    };
+    const kinds = ['cascade', 'duet', 'answer', 'walk'];
+    if (!chill) kinds.push('break');
+    const favorite = !chill && random() < .5 ? favorites[id] : choose(random, kinds);
+    const weighted = [...kinds, favorite, favorite];
+    const hook = song.motifs[0].lead.filter(Boolean).slice(0, 3).map(note => note.midi);
+    const bassScale = range(22).map(i => i + 30).filter(m => scale.notes.includes(interval(m, tonic)));
+    let next = random() < .5 ? 2 : 3;
+    let previous;
+
+    return function plan(section, bar, singing) {
+      const now = song.clock / n;
+      if (now < next || singing || section.finale || !section.energy ||
+          (section.bassLead && bar % 2 === 0) || (section.sparse && bar < 2)) return;
+
+      const options = weighted.filter(k => k !== previous && (bar < 3 || k !== 'walk'));
+      const kind = choose(random, options);
+      const reverse = random() < .5;
+      const short = chill || random() < .28;
+      const start = bar * n;
+      const part = section.lead.slice(start, start + n);
+      const notes = new Array(n);
+      const chord = section.motif.voicings[bar];
+      const tones = range(35).map(i => 50 + i).filter(m => chord.some(p => interval(m, p) === 0));
+      const cut = kind === 'break' ? meter.pulses.at(-1) : n - 3;
+      if (kind === 'walk') {
+        // Approach the next root by scale steps. Reverse the approach near
+        // the end of the bass register instead of wrapping an octave.
+        const target = bassScale.indexOf(section.bass[start + n].midi);
+        const count = short ? 2 : 3;
+        let from = reverse ? 1 : -1;
+        if (!bassScale[target + count * from]) from = -from;
+        for (let i = count; i; --i) notes[i === count ? cut : n - i] = bassScale[target + i * from];
+      } else if (kind === 'duet') {
+        // Harmonize the outside notes of the call in the opposite voice.
+        // Keep the harmony clear of the melody, including across octaves.
+        const attacks = part.flatMap((head, i) => [i]);
+        let last;
+        for (const i of new Set([attacks[0], attacks.at(-1)])) {
+          const pitch = part[i].midi + section.transpose;
+          const choices = tones.filter(m => [3, 4, 5, 7, 8, 9].includes(distance(m, pitch)));
+          const harmony = bestOf(choices, m => -distance(m, pitch + (reverse ? -5 : 5))
+            - (last ? .25 * distance(last, m) + 4 * Number(m === last) : 0));
+          if (harmony) notes[i] = last = harmony;
+        }
+        if (!last) return;
+      } else if (kind === 'cascade') {
+        const high = tones.filter(m => m >= 61 && m <= 82);
+        const first = Math.floor(random() * (high.length - 2));
+        const run = high.length < 3 ? chord.map(p => p + 12) : high.slice(first, first + 3);
+        if (reverse) run.reverse();
+        notes[cut] = run[0];
+        if (!short) notes[cut + 1] = run[1];
+        notes[n - 1] = run[2];
+      } else if (kind === 'answer') {
+        // Recast the opening interval against the chord we are on now.
+        const choices = tones.filter(m => m >= 60 && m <= 79);
+        const first = choose(random, choices.filter(m => m >= 63 && m <= 75));
+        let last = notes[cut] = first;
+        for (const i of short ? [2] : [1, 2]) {
+          const target = first + (hook[i] - hook[0]) * (reverse ? -1 : 1);
+          notes[cut + i] = last = bestOf(choices, m => -distance(m, target)
+            - 6 * Number(m === last) - Math.max(0, distance(m, last) - 7));
+        }
+      } else {
+        notes[n - 1] = choose(random, tones.filter(m => m >= 60 && m <= 75));
+      }
+      next = now + (chill ? 5 : 3) + Math.floor(random() * (chill ? 5 : 4));
+      previous = kind;
+      // Syncopate one attack, leaving the pickup into the downbeat intact.
+      const late = !chill && scene.bpm < 161 && kind !== 'duet' && kind !== 'break' && rhythm() < .55
+        ? (notes[n - 2] && rhythm() < .55 ? n - 2 : cut) : -1;
+      return { kind, notes, cut, late };
+    };
+  }
+
+  return { settings, write, arrange, sing, flourishes };
 })();

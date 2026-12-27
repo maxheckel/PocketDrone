@@ -1601,7 +1601,7 @@ function createSynth(audio, mixOutput, monitor, random = Math.random, makeBand) 
     }
   }
 
-  function playBeat(scene, section, when, position, beatLength, pulse) {
+  function playBeat(scene, section, when, position, beatLength, pulse, singing) {
     const { song, stepsPerBar } = scene;
     const drumPattern = song.groove.drums[Math.floor(song.clock / stepsPerBar) % 2];
     const stripped = section.energy === 0;
@@ -1610,7 +1610,7 @@ function createSynth(audio, mixOutput, monitor, random = Math.random, makeBand) 
     if (position === 0) effects.downbeat(when, scene);
     if (pulse) pulseDrone(scene, section, when, position, stepLength);
     if (band) {
-      const { kick, snare } = band.play(scene, section, when, position, stepDuration, pulse);
+      const { kick, snare } = band.play(scene, section, when, position, stepDuration, pulse, singing);
       if (pulse || kick || snare) monitor.queueBeat(when, pulse, kick, snare);
       return;
     }
@@ -1634,6 +1634,7 @@ function createSynth(audio, mixOutput, monitor, random = Math.random, makeBand) 
     return position % 2 ? -scene.swing : scene.swing;
   }
 
+  let singingUntil = -Infinity;
   function schedule(scene, endAt, sing = true, changeAt = Infinity) {
     const now = audio.currentTime;
     const { song, scale, stepsPerBar } = scene;
@@ -1642,13 +1643,15 @@ function createSynth(audio, mixOutput, monitor, random = Math.random, makeBand) 
       const section = song.sections[song.section];
       const position = song.step % stepsPerBar;
       const pulse = scene.meter.pulses.includes(position);
-      playBeat(scene, section, scene.nextBeatAt, position, beatLength, pulse);
       // Let the singer enter on an answer bar between statements of the hook.
       const entrance = band ? song.step % (stepsPerBar * 2) === stepsPerBar && scene.nextBeatAt + 12 < changeAt : pulse;
-      if (sing && entrance && scene.nextBeatAt + 0.000001 >= scene.nextWordAt) {
+      const startsLine = sing && entrance && scene.nextBeatAt + 0.000001 >= scene.nextWordAt;
+      playBeat(scene, section, scene.nextBeatAt, position, beatLength, pulse, startsLine || scene.nextBeatAt < singingUntil);
+      if (startsLine) {
         const gapSeconds = 18 + random() * 12;
         // A late timer must still consume the same lyric and performance draws.
         const lyricDuration = singLyric(scene, Math.max(now, scene.nextBeatAt), beatLength);
+        singingUntil = scene.nextBeatAt + lyricDuration;
         scene.nextWordAt = scene.nextBeatAt + Math.max(gapSeconds, lyricDuration + 6.5);
       }
       song.clock++;

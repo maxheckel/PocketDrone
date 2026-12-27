@@ -159,6 +159,7 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     if (chill) pocket.duck *= .38;
     pocket.cycle = [4, 8, 16][song.groove.turnBars - 2];
     pocket.kit = song.groove.drumVoice;
+    pocket.plan = webScore.flourishes(scene);
     kit = { drums, skin, hitNoise, drumOutput, air, between, wobble, toneSeed: (scene.lengthRoll * 17) % 1 };
   }
 
@@ -361,7 +362,7 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     });
   }
 
-  function accompany(section, bar, position, when, length, energy, id, duration, motion, laidBack) {
+  function accompany(section, bar, position, when, length, energy, id, duration, motion, laidBack, limit) {
     // One rolled chord can fill a bar without repeating the same stab.
     // On alternate answers, leave space for a lighter two-note pickup.
     let strike = pocket.pattern[bar % 2][position];
@@ -396,12 +397,12 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     const start = when + between(0.004, 0.011) + (strike.late ? duration * 0.49 : 0);
     pitches.forEach((pitch, i) => {
       const delay = spread * (up ? pitches.length - 1 - i : i);
-      const hold = Math.max(0.04, Math.min(3.6, length * strike.length - delay));
+      const hold = Math.max(0.04, Math.min(3.6, length * strike.length - delay, limit - delay));
       note(backing, comp[i % 2], pitch, start + delay, hold, strength, i === 1 ? 0.9 : 1, motion);
     });
   }
 
-  function play(scene, section, when, position, duration, pulse) {
+  function play(scene, section, when, position, duration, pulse, singing) {
     const { song, stepsPerBar: n } = scene;
     const { clock, step, groove } = song;
     const { motif, variation } = section;
@@ -412,7 +413,14 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     const energy = groove.chill && intensity > 1 ? intensity - 1 : intensity;
     const laidBack = chill && energy < 2;
     const bassCall = section.bassLead && bar % 2 === 0;
-    const head = !bassCall && section.lead[step];
+    if (!position) pocket.flourish = pocket.plan(section, bar, singing);
+    const flourish = pocket.flourish;
+    const kind = flourish?.kind;
+    const extra = flourish?.notes[position];
+    const tail = flourish && position >= flourish.cut;
+    const rest = kind === 'break' && tail;
+    const other = (motif.shape !== scene.lead.shape) !== (bar % 2 === 1 && section.trade);
+    const head = !bassCall && !rest && !(kind === 'answer' && tail) && section.lead[step];
     // Some songs open on the melody and accompaniment alone, others
     // introduce the rhythm section on the very first beat.
     const intro = clock < n * pocket.introBars;
@@ -420,10 +428,17 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     // Let the bass come back before the faster backbeat, then settle
     // into half time a bar before the end of the phrase.
     const drumEnergy = chill && energy === 2 && (bar === 0 || bar === 3) ? 1 : energy;
-    const { kick, snare } = styleDrums.play(id, kit,
+    const { kick, snare } = rest ? { kick: false, snare: false } : styleDrums.play(id, kit,
       { scene, when, position, duration, pulse, bar, energy: drumEnergy, intro, ending, chill });
     const length = 30 / scene.bpm;
+    const lag = position === flourish?.late ? duration * .4 : 0;
+    const acrossGap = position === n - 3 && extra && !flourish.notes[n - 2];
     const base = section.bass[step];
+    // Stop holding earlier notes at the edge of a fill. Let the release
+    // tails sound naturally and keep the drone underneath a short break.
+    const until = flourish ? flourish.cut - position : 0;
+    const left = until > 0 ? until * length + (until % 2 ? duration - length : 0) : Infinity;
+    const bassLimit = kind === 'walk' || kind === 'break' ? left - .012 : Infinity;
     if (kick && comp !== keys) {
       // Duck the backing only, using the actual kick pattern and swung step.
       for (const node of comp) {
@@ -437,7 +452,13 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     const motion = (0.42 + 0.12 * energy - 0.32 * Math.cos(2 * Math.PI * phase)) * (chill ? .65 : 1);
     const offbeat = id === 'house' || id === 'trance' || id === 'deep';
     const skipRoot = offbeat && !position && energy && !bassCall;
-    if (laidBack && !bassCall && !intro) {
+    if (kind === 'walk' && tail) {
+      if (extra) {
+        const hold = acrossGap ? length * 1.49 - lag : (duration - lag) * .74;
+        note(bass, low, extra, when + .005 + lag, hold, .089, position === n - 1 ? .93 : .77, motion);
+        pocket.lastBass = extra;
+      }
+    } else if (laidBack && !bassCall && !intro) {
       // Sustain the root until the last syncopation from the original
       // bass riff, even when the song is in an uneven meter.
       const first = step - position;
@@ -448,11 +469,11 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
       if (!position || position === pickup) {
         const span = position ? n - position : pickup;
         const time = span * length + (span % 2 ? duration - length : 0);
-        note(bass, low, base.midi, when + .009, Math.min(2.6, time * .88), .089,
+        note(bass, low, base.midi, when + .009, Math.min(2.6, time * .88, bassLimit), .089,
           position ? .73 : .94, motion);
         pocket.lastBass = base.midi;
       }
-    } else if (base && !skipRoot && ((!intro && energy) || !position)) {
+    } else if (!rest && base && !skipRoot && ((!intro && energy) || !position)) {
       const rolling = id === 'acid' || id === 'techno' || id === 'synthwave';
       const gate = bassCall ? 0.76 : rolling ? 0.70 : id === 'dnb' ? 0.98 :
         (position === 0 ? 1 : 0.8) * pocket.gate;
@@ -462,16 +483,26 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
       const accent = !position || offbeat || bassCall || groove.chops[position] ? 0.94 : id === 'acid' ? 0.66 : 0.79;
       const slide = (id === 'acid' || id === 'dnb') && position && groove.chops[position]?.late;
       const from = slide ? pocket.lastBass : undefined;
-      note(bass, low, base.midi, when + between(0.003, 0.011), Math.min(1.6, hold * gate), level,
+      note(bass, low, base.midi, when + between(0.003, 0.011), Math.min(1.6, hold * gate, bassLimit), level,
         accent, motion, from);
       pocket.lastBass = base.midi;
       if (id === 'acid' && energy >= 2 && groove.chops[position] && !bassCall && !slide) {
         note(bass, low, base.midi, when + duration * 0.52, duration * 0.33, level, 0.62, motion);
       }
     }
-    accompany(section, bar, position, when, length, energy, id, duration, motion, laidBack);
+    if (kind !== 'cascade' && !rest && !(kind === 'walk' && tail)) {
+      accompany(section, bar, position, when, length, energy, id, duration, motion, laidBack, bassLimit);
+    }
+    if (extra && kind !== 'duet' && kind !== 'walk') {
+      const cascade = kind === 'cascade';
+      const gate = position === n - 1 ? .91 : cascade ? .66 : .77;
+      const touch = cascade ? [.76, 1, .70][position - flourish.cut] : .95;
+      // Pass the line to the opposite instrument and stereo position.
+      const hold = acrossGap ? length * 1.35 - lag : (duration - lag) * gate;
+      note(other ? lead : answer, other ? melody : reply, extra, when + .008 + lag, hold,
+        (cascade ? .024 : .032) * (chill ? .88 : 1), touch, motion);
+    }
     if (head && (energy || bar % 2 === 1) && !(section.sparse && bar < 2)) {
-      const other = (motif.shape !== scene.lead.shape) !== (bar % 2 === 1 && section.trade);
       const push = head.late ? duration * 0.47 : 0;
       const t = when + push + pocket.lead + wobble(0.006);
       let spacing = head.spacing;
@@ -487,16 +518,21 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
       const span = spacing * length + (spacing % 2 ? duration - length : 0);
       const gate = laidBack ? .97 : id === 'acid' || id === 'techno' ? 0.37 :
         id === 'garage' || id === 'house' || id === 'breaks' ? 0.62 : 0.97;
-      const hold = Math.min(1.66, (span - push) * head.gate * gate);
+      const limit = kind === 'answer' || kind === 'break' ? (left - (t - when)) * .88 : Infinity;
+      const hold = Math.min(1.66, (span - push) * head.gate * gate, limit);
       const pitch = head.midi + section.transpose;
       const level = id === 'acid' ? 0.034 : id === 'techno' ? 0.027 : id === 'down' ? 0.04 : 0.035;
       const peak = level * (1 - Math.max(0, pitch - 72) * 0.024);
       const voice = other ? answer : lead;
       const channel = other ? reply : melody;
-      const grace = !laidBack && pocket.grace && variation && head.grace && bar % 2 && hold > 0.42 && head.accent > 0.9;
+      const grace = !extra && !laidBack && pocket.grace && variation && head.grace && bar % 2 && hold > 0.42 && head.accent > 0.9;
       const turn = grace ? Math.min(0.079, duration * 0.27, hold * 0.4) : 0;
       if (grace) note(voice, channel, head.grace + section.transpose, t, turn * 0.88, peak, 0.52);
       note(voice, channel, pitch, t + turn, hold - turn, peak, head.accent, motion);
+      if (extra && kind === 'duet') {
+        note(other ? lead : answer, other ? melody : reply, extra, t + Math.min(.019, hold * .2),
+          hold * .86, peak * .52, head.accent, motion);
+      }
     }
     return { kick, snare };
   }

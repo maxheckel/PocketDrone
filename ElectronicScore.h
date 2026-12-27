@@ -7,6 +7,8 @@
 // Fixed-size counterpart of web-score.js. The sketch supplies the current
 // scale, tonic, meter, stepsPerBar and bpm before calling Score::start.
 namespace electronic {
+enum class Flair : uint8_t { None, Cascade, Duet, Answer, Walk, Break };
+
 struct Note {
   uint8_t midi;  // Zero means rest.
   float delay;   // Fraction of this swung eighth.
@@ -14,9 +16,10 @@ struct Note {
   float level, accent;
 };
 struct Step {
-  Note lead, grace, bass, keys[3];
+  Note lead, grace, bass, keys[3], counter;
+  Flair flair;
   uint8_t pos, bar, energy, middle, chord[3], degrees[20], count;
-  bool chill, intro, pulse, kick, snare, hat, accent, clap, open, answer, slide, repeat;
+  bool chill, intro, pulse, kick, snare, hat, accent, clap, open, answer, slide, repeat, rest;
   float motion;
 };
 
@@ -31,12 +34,13 @@ struct Score {
   uint32_t state;
   // Only one external draw for the score. The number of notes and variations
   // can't perturb the synth's voice, effects or lyric rolls.
-  int pick(int count) {
+  static int draw(uint32_t &state, int count) {
     state ^= state << 13;
     state ^= state >> 17;
     state ^= state << 5;
     return int((state >> 16) * count >> 16);
   }
+  int pick(int count) { return draw(state, count); }
   bool chance(int percent) { return pick(100) < percent; }
   static int flag(int i) { return 1 << i; }
   static int bits(int mask) { return __builtin_popcount(unsigned(mask)); }
@@ -650,19 +654,170 @@ struct Score {
     }
   }
 
+  // A separate random stream keeps these short gestures independent of the
+  // composition. The current motif and its singing notes are never rewritten.
+  struct {
+    uint32_t state, due;
+    Flair favorite, last, kind;
+    uint8_t line[3], voices, late;
+    bool descending;
+  } flair;
+
+  static int chordPitch(const Bar &bar, int target, int previous = 0) {
+    int best = 1000, pitch = 0;
+    for (int key : bar.keys) for (int m = key; m <= 78; m += 12) {
+      if (m < 62 || bar.crowded(m)) continue;
+      const int cost = abs(m - target) + 5 * (previous == m);
+      if (cost < best) { best = cost; pitch = m; }
+    }
+    return pitch;
+  }
+
+  void planFlair(int b, bool available) {
+    auto &f = flair;
+    f.kind = Flair::None;
+    const uint32_t bar = clock / n;
+    if (bar < f.due || !available || finale || !energy || (sparse && b < 2)) return;
+    Flair choices[7];
+    int size = 0;
+    for (Flair kind : {Flair::Cascade, Flair::Duet, Flair::Answer, Flair::Walk, Flair::Break}) {
+      if (kind == f.last || (kind == Flair::Break && chill) || (kind == Flair::Walk && b == 3)) continue;
+      choices[size++] = kind;
+      if (kind == f.favorite) {
+        choices[size++] = kind;
+        choices[size++] = kind;
+      }
+    }
+    f.kind = f.last = choices[draw(f.state, size)];
+    f.due = bar + (chill ? 5 + draw(f.state, 5) : 3 + draw(f.state, 4));
+    f.descending = draw(f.state, 2);
+    f.voices = 0;
+    const auto &harmony = part.bars[b];
+    if (f.kind == Flair::Cascade) {
+      for (int i = 0; i < 3; ++i) f.line[i] = harmony.keys[f.descending ? 2 - i : i] + 12;
+      if (chill || draw(f.state, 3) == 0) f.line[1] = 0;
+    } else if (f.kind == Flair::Answer) {
+      int hook[3], count = 0;
+      for (const auto &note : motifs[0].lead) {
+        if (note.midi) hook[count++] = note.midi;
+        if (count == 3) break;
+      }
+      const bool skip = chill || draw(f.state, 3) == 0;
+      const int anchor = 65 + draw(f.state, 10);
+      int previous = 0;
+      for (int i = 0; i < 3; ++i) {
+        const int delta = hook[f.descending ? 2 - i : i] - hook[f.descending ? 2 : 0];
+        f.line[i] = skip && i == 1 ? 0 : chordPitch(harmony, anchor + delta, previous);
+        if (f.line[i]) previous = f.line[i];
+      }
+    } else if (f.kind == Flair::Walk) {
+      // Work backwards in scale steps from the upcoming root. If the
+      // approach hits the edge of the bass register, try the other side.
+      const int root = part.bass[(b + 1) * n];
+      const int count = chill || draw(f.state, 3) == 0 ? 2 : 3;
+      const int direction = f.descending ? 1 : -1;
+      for (int step : {direction, -direction}) {
+        int i = 3;
+        for (int m = root + step; m >= 30 && m <= 51 && i > 3 - count; m += step)
+          if (degree(m) != 255) f.line[--i] = m;
+        if (i == 3 - count) break;
+      }
+      if (count == 2) { f.line[0] = f.line[1]; f.line[1] = 0; }
+    } else if (f.kind == Flair::Break) {
+      f.line[2] = chordPitch(harmony, 62 + draw(f.state, 17));
+    }
+    // Delay one of the opening notes, never the final pickup.
+    f.late = 3;
+    if (!chill && bpm < 161 && f.kind != Flair::Duet && f.kind != Flair::Break && draw(f.state, 100) < 55)
+      f.late = f.line[1] && draw(f.state, 100) < 55 ? 1 : 0;
+  }
+
+  void performFlair(Step &e, float duration) {
+    auto &f = flair;
+    e.flair = f.kind;
+    if (f.kind == Flair::None) return;
+    const auto &bar = part.bars[e.bar];
+    if (f.kind == Flair::Duet) {
+      if (!e.lead.midi || f.voices == 2) return;
+      const int direction = f.descending ? -1 : 1;
+      for (int gap : {3, 4, 5, 7, 8, 9}) for (int sign : {direction, -direction}) {
+        const int pitch = e.lead.midi + gap * sign;
+        if (pitch < 50 || pitch > 84 || bar.crowded(pitch) || !palette[bar.root].has(degree(pitch))) continue;
+        const float delay = (std::min)(.97f, e.lead.delay + .015f * bpm / 30 / duration);
+        e.counter = {uint8_t(pitch), delay, e.lead.length * .89f, e.lead.level * (chill ? .42f : .5f), e.lead.accent};
+        ++f.voices;
+        return;
+      }
+      return;
+    }
+
+    const int i = e.pos - (n - 3);
+    const bool stop = f.kind == Flair::Break;
+    const int left = (stop ? last(meter->pulses) : n - 3) - e.pos;
+    // Shorten holds that would cross into a replacement part. The synth
+    // still releases those notes smoothly, even on an uneven swung pair.
+    auto clearAtBoundary = [&](Note &note) {
+      if (left <= 0) note = {};
+      else if (note.midi) {
+        const float span = left + (left % 2 ? duration - 1 : 0);
+        note.length = fminf(note.length, .85f * (span - note.delay * duration));
+      }
+    };
+    if (stop || f.kind == Flair::Walk) {
+      clearAtBoundary(e.bass);
+      if (left <= 0) e.slide = e.repeat = false;
+      for (auto &key : e.keys) clearAtBoundary(key);
+    }
+    if (stop || f.kind == Flair::Answer) {
+      clearAtBoundary(e.lead);
+      clearAtBoundary(e.grace);
+    }
+    if (f.kind == Flair::Cascade) for (auto &key : e.keys) key = {};
+    if (left > 0) return;
+    if (stop) {
+      e.rest = true;
+      e.kick = e.snare = e.hat = e.clap = e.accent = e.open = false;
+      if (i != 2) return;
+    }
+    const auto pitch = f.line[i];
+    if (!pitch) return;
+    const float touch = chill ? .84f : 1;
+    const float lag = i == f.late ? .4f : 0;
+    const bool acrossGap = !i && !f.line[1];
+    const float span = duration * (1 - lag);
+    if (f.kind == Flair::Walk) {
+      const float length = acrossGap ? 1.49f - lag * duration : span * .74f;
+      e.bass = {pitch, .025f + lag, length, .084f * touch, .82f + .06f * i};
+    } else if (f.kind == Flair::Cascade) {
+      constexpr float accents[] = {.76f, 1, .70f};
+      const float length = acrossGap ? 1.35f - lag * duration : span * (i == 2 ? .91f : .66f);
+      e.counter = {pitch, .05f + lag, length, .024f * touch, accents[i]};
+    } else {
+      const float length = acrossGap ? 1.35f - lag * duration : span * (i == 2 ? .91f : .77f);
+      e.counter = {pitch, .035f + lag, length, .032f * touch, i == 1 ? .72f : .96f};
+    }
+  }
+
  public:
   void start(uint8_t style, int registerCenter, int colorPercent, int vampPercent) {
     state = random(1, 0x7fffffffL);
+    flair = {};
+    flair.state = state ^ 0x9e3779b9u;
     id = style;
     n = stepsPerBar;
     clock = 0;
     groove();
     harmony(colorPercent, vampPercent);
     const auto &profile = profiles[id];
-    const int draw = pick(900);
+    const int registerDraw = pick(900);
     const int pace = 10 * (profile.lo + profile.hi - 2 * bpm) / (profile.hi - profile.lo);
-    chill = draw % 100 < profile.chill + std::clamp(pace, -10, 10);
-    center = registerCenter + draw / 100 - 3;
+    chill = registerDraw % 100 < profile.chill + std::clamp(pace, -10, 10);
+    constexpr Flair favorites[] = {Flair::Duet, Flair::Answer, Flair::Break, Flair::Break, Flair::Duet,
+      Flair::Cascade, Flair::Cascade, Flair::Walk, Flair::Answer, Flair::Walk};
+    static_assert(sizeof favorites / sizeof *favorites == styleCount);
+    flair.favorite = !chill && draw(flair.state, 2) ? favorites[id] : Flair(1 + draw(flair.state, chill ? 4 : 5));
+    flair.due = 2 + draw(flair.state, 2);
+    center = registerCenter + registerDraw / 100 - 3;
     leadOctave = (center - tonic + 6) / 12;
     bassCenter = (id == Deep || id == Garage || id == Dnb || id == House || id == Down ? 32 : 36) + pick(6);
     contour = pick(2) ? -1 : 1;
@@ -680,7 +835,7 @@ struct Score {
     accompaniment();
   }
 
-  Step next(uint32_t remainingSteps = UINT32_MAX) {
+  Step next(uint32_t remainingSteps = UINT32_MAX, bool singing = false) {
     const int step = clock % (n * 4), pos = step % n, b = step / n;
     if (!step) prepare(remainingSteps);
     Step e{};
@@ -774,6 +929,8 @@ struct Score {
         }
       }
     }
+    if (!pos) planFlair(b, !singing && !quote);
+    performFlair(e, duration);
     ++clock;
     return e;
   }

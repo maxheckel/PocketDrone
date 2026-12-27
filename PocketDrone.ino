@@ -119,7 +119,9 @@ void tuneDrone(int root, int third, int fifth) {
 
 void playSongStep(bool allowLyrics) {
   const int eighth = beat / 2;
-  auto e = score.next((framesUntilSongChange + eighth / 2) / eighth);
+  const bool lyricDue = allowLyrics && !framesUntilLyric && framesUntilSongChange > 12 * rate
+      && !singer.active() && (score.clock / stepsPerBar) % 2;
+  auto e = score.next((framesUntilSongChange + eighth / 2) / eighth, lyricDue || singer.active());
   electronic::relaxDrums(e, lastSong.style);
   beatRemaining = eighth + (e.pos % 2 ? -swing : swing);
   if (e.pulse) {
@@ -130,13 +132,13 @@ void playSongStep(bool allowLyrics) {
   if (!e.pos) {
     effects.downbeat((score.clock - 1) / stepsPerBar, framesPerBar, __builtin_popcount(meter->pulses));
     tuneDrone(scale->notes[e.chord[0]], scale->notes[e.chord[1]], scale->notes[e.chord[2]]);
-    if ((e.bar & 1) && allowLyrics && !framesUntilLyric && framesUntilSongChange > 12 * rate &&
-        !singer.active() && e.count) {
+    if (lyricDue && e.count) {
       const uint32_t duration = singer.start(beat, bpm >= 168, tonic, scale->notes, e.degrees, e.count, voiceSeed());
       framesUntilLyric = max(uint32_t(random(18, 31) * rate), duration + rate * 13 / 2);
     }
   }
-  kit.trigger(e, beatRemaining);
+  // Some kits add an implicit offbeat fill even when all hit flags are off.
+  if (!e.rest) kit.trigger(e, beatRemaining);
   band.play(e, eighth, beatRemaining);
 }
 

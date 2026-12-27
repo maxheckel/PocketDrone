@@ -288,6 +288,10 @@ struct Band {
         low.allocate().start(bass, extra, eighth, duration, e.motion, 0, false, 0);
       }
     }
+    if (e.counter.midi) {
+      const auto &voice = e.answer ? lead : answer;
+      melody.allocate().start(voice, e.counter, eighth, duration, e.motion, 0, true, e.answer ? -43 : 52);
+    }
     if (e.lead.midi) {
       const auto &voice = e.answer ? answer : lead;
       const int pan = e.answer ? 36 : -23;

@@ -12,11 +12,14 @@ Hold **BOOTSEL** for about 0.7 seconds to pause. Press it again to resume the sa
 
 ## Hear the instruments
 
+- [Musical flourishes](output/audio/Pocket-Drone-flair.mp3) opens with House. Listen for the brief stop at 0:14, a bass walk at 0:23 and a rising chord at 0:30. Relaxed Drum & bass starts at 0:32, followed by a UK garage performance from the simulated board at 0:48. The clips have short fades and level adjustments.
 - [Relaxed arrangements](output/audio/Pocket-Drone-chill.mp3) includes four web tracks, then two firmware simulations at 0:48. Each 12-second clip has a short fade and a level adjustment for comparison.
 - [Web player reel](output/audio/Pocket-Drone-voices.mp3) opens with three different House songs, then plays the other nine styles. Each excerpt lasts 12 seconds.
 - [Firmware reel](output/audio/Pocket-Drone-firmware.mp3) plays ten excerpts rendered on a computer by the same C++ sketch that runs on both boards. The reel adds 3.9 dB to the default 80% playback level.
 
 Each song builds three to five four-bar motifs around a progression. The lead, its answering part, the bass and the chords share one of 17 scales, including Hirajoshi, In Sen and whole tone. The style shapes the drum patterns, swing, bass movement and how the hook returns. Songs run for 5–15 minutes. The boards fade down at the end of a phrase and bring up the next song. The browser carries a held note across the change.
+
+Every few bars, a player can harmonize the lead, echo the opening motif over a new chord, play an arpeggio or walk the bass into the next root. The band can also pause for a beat and let one note lead it back in. Each song favors one of these gestures and avoids playing the same one twice in a row. The fills leave room for singing. Relaxed tracks space them farther apart and skip the stops. Shared web links preserve these choices.
 
 The browser and boards share 32 instrument designs. Each uses two layers with independent envelopes, so a short mallet strike can fade away while a softer note rings out. Every song varies the harmonics, attack, tuning, filter and balance of the layers. The arrangement favors different sound families for the melody, reply and chords. Each part slowly changes brightness over 16 or 32 bars.
 
