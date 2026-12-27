@@ -2,7 +2,7 @@
 
 Pocket Drone generates music on the board and sends stereo audio directly to one Bluetooth Classic speaker or pair of headphones. Playback works offline. The synth, singing, effects and automatic 5–15 minute song changes are shared with the wired player.
 
-**Prototype status** — The Feather V2 has booted on hardware and confirmed that all five Bluetooth media commands are enabled. The DevKitM-1 and Pico 2 targets also compile. Button support varies by audio device. Battery life and sleep current still need measurements.
+**Prototype status** — The [Feather ESP32 V2 build](../output/firmware/PocketDrone-Feather-V2.zip) includes the same ten electronic styles and instrument bank as the web player. [Hear the sketch running on a computer](../output/audio/Pocket-Drone-firmware.mp3). The new build still needs an on-device playback test. An earlier build booted on the Feather V2 and confirmed that all five Bluetooth media commands were enabled. Button support varies by audio device. Battery life and sleep current still need measurements.
 
 ## Start with one board
 

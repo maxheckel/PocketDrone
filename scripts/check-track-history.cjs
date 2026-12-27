@@ -17,7 +17,7 @@ function openTab(hash = '', storage = new Map(), seed = 42, voiceMode = 'generat
     clearTimeout() { tick = undefined; }
   });
   for (const name of ['signal-city', 'signal-weather', 'signal-landscapes', 'signal-horizons',
-    'signal-terrain', 'signal-flock', 'synth', 'style-drums', 'web-score', 'performance', 'track-history', 'song-player']) {
+    'signal-terrain', 'signal-flock', 'synth', 'style-drums', 'web-score', 'instruments', 'performance', 'track-history', 'song-player']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../public', name + '.js'), 'utf8'), app);
   }
   vm.runInContext('Math.random = cityRandom(' + seed + ')', app);

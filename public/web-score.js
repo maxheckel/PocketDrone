@@ -2,27 +2,56 @@
 // random draws. Scale indices follow scaleOptions, meter weights follow timeSignatures.
 // color controls chord extensions, vamp favors short repeating progressions.
 const musicStyles = [
-  { id: 'deep', name: 'Deep house', gain: 0.74, tempo: [112, 124], scales: [0, 1, 2, 3, 4, 4, 9], meters: [1, 93, 2, 3, 1],
-    color: 1, vamp: 0.66, center: 63, lead: ['tine', 'pluck'], answer: ['bell', 'organ'], bass: ['sub', 'round'], chords: ['tine', 'pad'] },
-  { id: 'garage', name: 'UK garage', gain: 0.81, tempo: [126, 138], scales: [1, 1, 3, 4, 4, 7, 10], meters: [1, 93, 1, 4, 1],
-    color: 0.89, vamp: 0.74, center: 67, lead: ['pulse', 'bell'], answer: ['tine', 'pluck'], bass: ['round', 'sub'], chords: ['organ', 'tine'] },
-  { id: 'techno', name: 'Techno', gain: 0.81, tempo: [125, 145], scales: [1, 3, 3, 4, 5, 11, 13], meters: [1, 91, 4, 1, 3],
-    color: 0.07, vamp: 1, center: 58, lead: ['pluck', 'pulse'], answer: ['bell', 'saw'], bass: ['round', 'reed'], chords: ['pluck'] },
-  { id: 'breaks', name: 'Breakbeat', gain: 0.91, tempo: [116, 139], scales: [1, 3, 4, 5, 7, 10], meters: [2, 85, 4, 4, 5],
-    color: 0.36, vamp: 0.76, center: 62, lead: ['saw', 'pulse'], answer: ['pluck', 'tine'], bass: ['reese', 'reed'], chords: ['saw', 'organ'] },
-  { id: 'down', name: 'Downtempo', gain: 0.96, tempo: [60, 95], scales: [0, 1, 2, 3, 4, 6, 11, 12], meters: [11, 62, 4, 18, 5],
-    color: 0.94, vamp: 0.37, center: 64, lead: ['bell', 'tine'], answer: ['pad', 'pluck'], bass: ['sub', 'round'], chords: ['pad'] },
-  { id: 'trance', name: 'Trance', gain: 0.79, tempo: [132, 148], scales: [2, 2, 3, 3, 4, 6, 8], meters: [1, 91, 1, 6, 1],
-    color: 0.28, vamp: 0.08, center: 69, lead: ['stack', 'saw'], answer: ['pluck', 'stack'], bass: ['sub', 'reed'], chords: ['pluck'] },
-  { id: 'synthwave', name: 'Synthwave', gain: 1.08, tempo: [85, 116], scales: [0, 1, 2, 3, 3, 4, 7, 8], meters: [4, 84, 2, 8, 2],
-    color: 0.42, vamp: 0.17, center: 65, lead: ['stack', 'pulse'], answer: ['saw', 'bell'], bass: ['pulse', 'reed'], chords: ['pad', 'stack'] },
-  { id: 'house', name: 'House', gain: 0.71, tempo: [117, 134], scales: [0, 1, 2, 3, 3, 4, 5], meters: [1, 94, 1, 2, 2],
-    color: 0.52, vamp: 0.56, center: 64, lead: ['saw', 'bell'], answer: ['saw', 'tine'], bass: ['sub', 'reed'], chords: ['saw', 'organ'] },
-  { id: 'dnb', name: 'Drum & bass', gain: 0.84, tempo: [162, 180], scales: [1, 2, 3, 3, 4, 6, 9], meters: [1, 92, 1, 4, 2],
-    color: 0.88, vamp: 0.41, center: 66, lead: ['tine', 'pluck'], answer: ['bell', 'pad'], bass: ['reese', 'reese', 'sub'], chords: ['pad', 'tine'] },
-  { id: 'acid', name: 'Acid house', gain: 1.03, tempo: [121, 136], scales: [1, 1, 3, 4, 5, 7, 10], meters: [1, 93, 2, 2, 2],
-    color: 0.11, vamp: 0.98, center: 62, lead: ['pulse', 'saw'], answer: ['tine', 'bell'], bass: ['acid'], chords: ['organ', 'pluck'] }
+  { id: 'deep', chill: 54, name: 'Deep house', gain: 0.74, tempo: [112, 124], scales: [0, 1, 2, 3, 4, 4, 9], meters: [1, 93, 2, 3, 1],
+    color: 1, vamp: 0.66, center: 63,
+    lead: ['tine', 'mallet', 'pluck', 'keys', 'flute', 'marimba'], answer: ['bell', 'organ', 'velvet', 'shimmer'],
+    bass: ['sub', 'round', 'rubber', 'fmBass'], chords: ['tine', 'pad', 'keys', 'choir', 'shimmerPad'] },
+  { id: 'garage', chill: 27, name: 'UK garage', gain: 0.81, tempo: [126, 138], scales: [1, 1, 3, 4, 4, 7, 10], meters: [1, 93, 1, 4, 1],
+    color: 0.89, vamp: 0.74, center: 67,
+    lead: ['pulse', 'bell', 'organ', 'mallet', 'steel'], answer: ['tine', 'pluck', 'brass', 'flute', 'crystal'],
+    bass: ['round', 'sub', 'rubber', 'slap', 'bassPulse', 'fmBass'], chords: ['organ', 'tine', 'keys', 'brass', 'marimba'] },
+  { id: 'techno', chill: 12, name: 'Techno', gain: 0.81, tempo: [125, 145], scales: [1, 3, 3, 4, 5, 11, 13], meters: [1, 91, 4, 1, 3],
+    color: 0.07, vamp: 1, center: 58,
+    lead: ['pluck', 'pulse', 'vowel', 'mallet', 'brass'], answer: ['bell', 'saw', 'organ', 'reed', 'crystal'],
+    bass: ['round', 'bassPulse', 'growl', 'slap', 'fmBass'], chords: ['pluck', 'pulse', 'mallet', 'marimba'] },
+  { id: 'breaks', chill: 18, name: 'Breakbeat', gain: 0.83, tempo: [116, 139], scales: [1, 3, 4, 5, 7, 10], meters: [2, 85, 4, 4, 5],
+    color: 0.36, vamp: 0.76, center: 62,
+    lead: ['saw', 'pulse', 'brass', 'reed', 'harp', 'crystal'], answer: ['pluck', 'steel', 'vowel', 'mallet'],
+    bass: ['reese', 'slap', 'growl', 'rubber', 'fmBass'], chords: ['saw', 'organ', 'brass', 'keys'] },
+  { id: 'down', chill: 76, name: 'Downtempo', gain: 1.09, tempo: [60, 95], scales: [0, 1, 2, 3, 4, 6, 11, 12], meters: [11, 62, 4, 18, 5],
+    color: 0.94, vamp: 0.37, center: 64,
+    lead: ['bell', 'tine', 'harp', 'flute', 'keys', 'marimba'], answer: ['pad', 'pluck', 'velvet', 'mallet', 'shimmer', 'crystal'],
+    bass: ['sub', 'round', 'slap'], chords: ['pad', 'choir', 'shimmer', 'keys', 'shimmerPad'] },
+  { id: 'trance', chill: 22, name: 'Trance', gain: 0.73, tempo: [132, 148], scales: [2, 2, 3, 3, 4, 6, 8], meters: [1, 91, 1, 6, 1],
+    color: 0.28, vamp: 0.08, center: 69,
+    lead: ['stack', 'saw', 'shimmer', 'brass', 'crystal'], answer: ['pluck', 'stack', 'bell', 'vowel'],
+    bass: ['sub', 'bassPulse', 'rubber', 'fmBass'], chords: ['pluck', 'harp', 'pulse', 'marimba'] },
+  { id: 'synthwave', chill: 42, name: 'Synthwave', gain: 0.76, tempo: [85, 116], scales: [0, 1, 2, 3, 3, 4, 7, 8], meters: [4, 84, 2, 8, 2],
+    color: 0.42, vamp: 0.17, center: 65,
+    lead: ['stack', 'pulse', 'brass', 'vowel', 'crystal'], answer: ['saw', 'bell', 'keys', 'velvet'],
+    bass: ['bassPulse', 'reese', 'slap', 'round', 'fmBass'], chords: ['pad', 'stack', 'choir', 'shimmer', 'shimmerPad'] },
+  { id: 'house', chill: 26, name: 'House', gain: 0.71, tempo: [117, 134], scales: [0, 1, 2, 3, 3, 4, 5], meters: [1, 94, 1, 2, 2],
+    color: 0.52, vamp: 0.56, center: 64,
+    lead: ['saw', 'bell', 'organ', 'harp', 'pulse', 'marimba'], answer: ['saw', 'tine', 'velvet', 'mallet', 'brass', 'crystal'],
+    bass: ['sub', 'round', 'rubber', 'slap', 'bassPulse', 'fmBass'], chords: ['saw', 'organ', 'keys', 'pluck'] },
+  { id: 'dnb', chill: 24, name: 'Drum & bass', gain: 0.84, tempo: [162, 180], scales: [1, 2, 3, 3, 4, 6, 9], meters: [1, 92, 1, 4, 2],
+    color: 0.88, vamp: 0.41, center: 66,
+    lead: ['tine', 'pluck', 'organ', 'flute', 'shimmer'], answer: ['bell', 'pad', 'vowel', 'harp', 'crystal'],
+    bass: ['reese', 'growl', 'sub', 'bassPulse', 'fmBass'], chords: ['pad', 'tine', 'choir', 'shimmer', 'shimmerPad'] },
+  { id: 'acid', chill: 13, name: 'Acid house', gain: 1.03, tempo: [121, 136], scales: [1, 1, 3, 4, 5, 7, 10], meters: [1, 93, 2, 2, 2],
+    color: 0.11, vamp: 0.98, center: 62,
+    lead: ['pulse', 'saw', 'organ', 'brass', 'marimba'], answer: ['tine', 'bell', 'steel', 'vowel'],
+    bass: ['acid', 'squelch'], chords: ['organ', 'pluck', 'reed', 'keys'] }
 ];
+
+// The rhythm and harmony still come from the chosen style. On quieter
+// songs, substitute gentler instruments for some of its usual players.
+const mellowVoices = {
+  lead: ['tine', 'flute', 'keys', 'harp', 'velvet', 'mallet', 'marimba'],
+  answer: ['shimmer', 'velvet', 'bell', 'organ', 'flute', 'tine', 'keys'],
+  bass: ['round', 'sub', 'rubber', 'fmBass'],
+  chords: ['pad', 'keys', 'shimmerPad', 'choir', 'organ', 'shimmer']
+};
 
 const webScore = (() => {
   function settings(previous, random, fixed) {
@@ -217,7 +246,14 @@ const webScore = (() => {
     const main = progression(random, notes, palette, band);
     const contrast = progression(random, notes, palette, band, main);
     const { pickup, anchor } = styleDrums.write(id, random, meter, groove, n, bpm);
-    const center = band.center + Math.floor(random() * 9) - 3;
+    // Use the fractional part of the register roll so the score, voice
+    // selection and duration of a saved seed keep their original draws.
+    const register = random() * 9;
+    const [lo, hi] = band.tempo;
+    const pace = Math.max(-1, Math.min(1, (lo + hi - 2 * bpm) / (hi - lo)));
+    groove.chill = (register % 1) * 100 < band.chill + 10 * pace;
+    groove.middle = meter.pulses[Math.floor(meter.pulses.length / 2)];
+    const center = band.center + Math.floor(register) - 3;
     const pool = range(24).map(i => i + center - 11)
       .filter(midi => midi >= 51 && midi <= 83 && notes.includes(interval(midi, tonic)));
     const degree = pitch => notes.indexOf(interval(pitch, tonic));

@@ -5,11 +5,40 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const app = vm.createContext({});
-for (const file of ['signal-city', 'synth', 'style-drums', 'web-score', 'performance']) {
+for (const file of ['signal-city', 'synth', 'style-drums', 'web-score', 'instruments', 'performance']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public', file + '.js'), 'utf8'), app);
 }
 const { webComposer, webScore, names, scaleOptions, timeSignatures, musicStyles, minBpm, maxBpm } =
   vm.runInContext('({ webComposer, webScore, names, scaleOptions, timeSignatures, musicStyles, minBpm, maxBpm })', app);
+
+// Check every reachable combination before creating any audio nodes.
+const { voices, makeInstrument, harmonics } = vm.runInContext('({ voices, makeInstrument, harmonics })', app);
+const usedVoices = new Set();
+for (const profile of musicStyles) {
+  assert(profile.bass.length >= 2);
+  for (const lead of profile.lead) {
+    const answers = voices.contrast(profile.answer, lead);
+    assert(answers.length > 0);
+    for (const answer of answers) {
+      assert.notEqual(voices.family[lead], voices.family[answer]);
+      const keys = voices.contrast(profile.chords, lead, answer);
+      assert(keys.length && !keys.includes(lead) && !keys.includes(answer));
+      for (const voice of [lead, answer, ...profile.bass, ...keys]) usedVoices.add(voice);
+    }
+  }
+}
+assert.deepEqual([...usedVoices].sort(), Object.keys(voices.bank).sort());
+for (const name of usedVoices) {
+  const generate = seed => makeInstrument(name, harmonics.string, harmonics.reed,
+    app.cityRandom(seed), partials => partials);
+  const a = generate(418);
+  assert.deepEqual(a, generate(418));
+  assert.notDeepEqual(a.body, generate(902).body);
+  for (const spectrum of [a.color, a.body]) {
+    assert(spectrum.every(Number.isFinite) && spectrum.some(x => Math.abs(x) > 0.1));
+  }
+}
+console.log(usedVoices.size + ' distinct instrument definitions reachable, seeded and repeatable.');
 
 // Style indices are part of the share URL. Keep the original House slot and
 // its seeded 4/4 score, including the next roll used by the rest of the player.
@@ -143,6 +172,7 @@ for (const key of names.keys()) {
 }
 let previous;
 const styles = new Set();
+let relaxed = 0;
 const rng = app.cityRandom(294819);
 for (let i = 0; i < 500; i++) {
   const seed = rng() * 2 ** 32;
@@ -157,6 +187,9 @@ for (let i = 0; i < 500; i++) {
   const { tempo: [lo, hi], id } = musicStyles[scene.style];
   assert(scene.bpm >= lo && scene.bpm <= hi && lo >= 60 && hi <= 180, id);
   styles.add(scene.style);
+  const { chill, middle } = scene.song.groove;
+  relaxed += Number(chill);
+  assert.equal(middle, scene.meter.pulses[Math.floor(scene.meter.pulses.length / 2)]);
   assert.notEqual(scene.lead.style, previous?.lead.style);
   assert.notEqual(scene.bass.style, previous?.bass.style);
   tempos.add(scene.bpm);
@@ -167,6 +200,8 @@ for (let i = 0; i < 500; i++) {
   previous = scene;
 }
 assert.equal(styles.size, musicStyles.length);
+assert(relaxed > 80 && relaxed < 230, 'Relaxed performances should be a minority');
+console.log(relaxed, 'of 500 automatic tracks use the relaxed arrangement.');
 // Isolate style from tempo and key. A new ensemble must change the actual
 // score, and one ensemble should still be capable of many different tunes.
 const patterns = new Set(), lines = new Set();

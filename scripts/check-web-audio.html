@@ -6,6 +6,7 @@
 <script src="../public/synth.js"></script>
 <script src="../public/style-drums.js"></script>
 <script src="../public/web-score.js"></script>
+<script src="../public/instruments.js"></script>
 <script src="../public/performance.js"></script>
 <script src="../public/song-player.js"></script>
 <script>
@@ -15,7 +16,56 @@ function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+// Feed a tone and one impulse through the actual sends. Long renders can
+// pass even when a wet path is silent or a dotted tap arrives on the beat.
+async function checkMotion() {
+  const rate = 24000;
+  const ctx = new OfflineAudioContext(2, 7 * rate, rate);
+  const dry = ctx.createGain();
+  dry.connect(ctx.destination);
+  const rack = createWebEffects(ctx, dry, ctx.destination);
+  function schedule(kind, start) {
+    rack.play(kind, start, 2, .6, false, 120, (param, base, amount) => {
+      param.setValueAtTime(base + .6 * amount, start);
+      param.setValueAtTime(base, start + 2);
+    });
+  }
+  schedule('chorus', 0);
+  schedule('tremolo', 2.5);
+  schedule('dotted', 5);
+  const tone = ctx.createOscillator();
+  tone.frequency.value = 317;
+  tone.connect(rack.music);
+  tone.start(0);
+  tone.stop(4.6);
+  const impulse = ctx.createBufferSource();
+  impulse.buffer = ctx.createBuffer(1, 8, rate);
+  impulse.buffer.getChannelData(0)[0] = 1;
+  impulse.connect(rack.dotted);
+  impulse.start(5.25);
+  const result = await ctx.startRendering();
+  const left = result.getChannelData(0), right = result.getChannelData(1);
+  function power(start, data, seconds = .02) {
+    let sum = 0;
+    const i = Math.round(start * rate);
+    for (let j = i; j < i + seconds * rate; ++j) sum += data[j] ** 2;
+    return sum;
+  }
+  check(power(.5, left.map((x, i) => x - right[i]), 1) > 1, 'Chorus missing stereo movement');
+  check(power(3, right) > power(3, left) * 1.2 && power(4, left) > power(4, right) * 1.2, 'Pan did not reverse');
+  let previous = Infinity;
+  for (const i of [1, 2, 3]) {
+    const at = 5.25 + i * .375;
+    const near = power(at, i === 2 ? right : left);
+    const far = power(at, i === 2 ? left : right);
+    check(near > 1e-6 && near > far && near < previous, 'Dotted echo timing, level or pan');
+    previous = near;
+  }
+  log('Stereo chorus, tremolo pan and all three dotted taps checked.');
+}
+
 async function render() {
+  await checkMotion();
   const rate = 24000, seconds = 660;
   const context = new OfflineAudioContext(2, rate * seconds, rate);
   let now = 0, tick, songs = 0, beats = 0, lyrics = 0, pending = 0;

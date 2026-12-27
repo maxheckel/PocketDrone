@@ -995,7 +995,7 @@ function createSpace(audio, output, diffuse) {
 
 // One rack per song. Schedule whole phrases on the music clock so pause and
 // crossfades work without a wall-clock timer or a new graph for every bar.
-function createBarEffects(audio, output, space, random = Math.random, intensity = 1) {
+function createBarEffects(audio, output, space, random, web) {
   const input = audio.createGain();
   const dry = audio.createGain();
   input.connect(dry);
@@ -1021,17 +1021,24 @@ function createBarEffects(audio, output, space, random = Math.random, intensity 
     phaser: send(phaseB, output), wah: send(wah, output),
     delay: send(input, space.delay), reverb: send(input, space.room)
   };
+  const motion = web ? createWebEffects(audio, input, output) : null;
+  const base = Object.keys(wet);
+  const extended = ['chorus', 'dotted', 'tremolo'];
+  const palette = web ? [...base, ...extended] : base;
+  const mellow = [...palette, 'chorus', 'chorus', 'dotted', 'tremolo', 'reverb'];
   const choose = list => list[Math.floor(random() * list.length)];
   let nextBar = choose([2, 3]);
   let kind;
   function downbeat(when, scene) {
     const bar = scene.song.clock / scene.stepsPerBar;
     if (bar !== nextBar) return;
-    kind = choose(Object.keys(wet).filter(name => name !== kind));
-    const bars = choose([1, 2]);
+    const options = web && scene.song.groove.chill ? mellow : palette;
+    kind = choose(options.filter(name => name !== kind));
+    const long = extended.includes(kind);
+    const bars = choose(long ? [2, 4] : [1, 2]);
     nextBar += bars + 2 + Math.floor(random() * 4);
     const duration = bars * scene.stepsPerBar * 30 / scene.bpm;
-    const depth = (0.45 + 0.25 * random()) * intensity;
+    const depth = (0.45 + 0.25 * random()) * (web && !long ? .35 : 1);
     const cycles = kind === 'wah' ? bars * choose([1, 2, scene.meter.pulses.length]) : 1;
     const reverse = random() < 0.5;
     function ramp(param, base, amount) {
@@ -1040,6 +1047,10 @@ function createBarEffects(audio, output, space, random = Math.random, intensity 
       param.linearRampToValueAtTime(base + depth * amount, when + edge);
       param.setValueAtTime(base + depth * amount, when + duration - edge);
       param.linearRampToValueAtTime(base, when + duration);
+    }
+    if (long) {
+      motion.play(kind, when, duration, depth, reverse, scene.bpm, ramp);
+      return;
     }
     if (kind === 'delay' || kind === 'reverb') {
       // Fade the sends, leaving existing echoes and room reflections to decay.
@@ -1057,7 +1068,7 @@ function createBarEffects(audio, output, space, random = Math.random, intensity 
       node.frequency.setValueCurveAtTime(curve, when, duration);
     }
   }
-  return { input, downbeat };
+  return { input, downbeat, music: motion?.music, dotted: motion?.dotted };
 }
 
 // Presets can be reused across randomizations in the same AudioContext.
@@ -1071,7 +1082,7 @@ function createSynth(audio, mixOutput, monitor, random = Math.random, makeBand) 
   const timbres = presetBanks.get(audio);
   const custom = new Map();
   const space = createSpace(audio, mixOutput, Boolean(makeBand));
-  const effects = createBarEffects(audio, mixOutput, space, random, makeBand ? 0.35 : 1);
+  const effects = createBarEffects(audio, mixOutput, space, random, Boolean(makeBand));
   // Below C2, bring out two quiet octaves for small speakers. Cosines keep
   // them audible even when a generated sine partial has the opposite sign.
   const bassSupport = audio.createPeriodicWave(new Float32Array([0, 0, 4, 0, 3]), new Float32Array(5));

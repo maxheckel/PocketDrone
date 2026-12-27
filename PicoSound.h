@@ -15,8 +15,8 @@ enum Wave : uint8_t {
   Drawbar, Organ, Choir,
   Reed, StringTone, Vowel,
   Glass, Tine, Chime,
-  presetCount, CustomLead = presetCount, CustomAnswer, CustomLeadEdge,
-  CustomBass, CustomBassEdge, CustomDrone, CustomShadow, CustomSinger, waveCount
+  presetCount, CustomLead = presetCount, CustomLeadEdge, CustomAnswer, CustomAnswerEdge,
+  CustomBass, CustomBassEdge, CustomKeys, CustomKeysEdge, CustomDrone, CustomShadow, CustomSinger, waveCount
 };
 using WaveData = int16_t[1024];
 
@@ -85,7 +85,7 @@ constexpr void fillPresets(WaveData (&bank)[count], float *half) {
 }
 
 // On the original ESP32 the radio shares internal RAM with the synth.
-// Bake only the fixed shapes into flash. The eight per-song patches stay writable.
+// Bake only the fixed shapes into flash. The per-song patches stay writable.
 inline float waveScratch[512];
 #if defined(ARDUINO_ARCH_ESP32)
 struct WaveBank {
@@ -119,12 +119,12 @@ inline void buildWave(int shape, const float (&partials)[harmonics]) {
 enum Articulation : uint8_t { Snap, Sustained, Bloom, Ring, styleCount };
 
 // Generate the spectrum at song change. Only table lookups are needed during playback.
-inline void generateWave(int shape, int style = -1, bool bass = false) {
+inline void randomPartials(float (&partials)[8], int style = -1, bool bass = false) {
   const int focus = random(bass || style < 0 ? 2 : 3, bass ? 6 : 9);
   const float brightness = random(320, 1001) * 0.001f;
   const float rolloff = random(350, 1701) * 0.001f;
   const float even = random(1001) * 0.001f;
-  float partials[8] = {bass ? 1.0f : random(style < 0 ? 720 : 550, 1001) * 0.001f};
+  partials[0] = bass ? 1.0f : random(style < 0 ? 720 : 550, 1001) * 0.001f;
   for (int h = 2; h <= 8; ++h) {
     const float roll = random(1001) * 0.001f;
     float weight;
@@ -138,6 +138,11 @@ inline void generateWave(int shape, int style = -1, bool bass = false) {
     }
     partials[h - 1] = (random(2) ? weight : -weight) * (bass ? 0.82f : 1.0f);
   }
+}
+
+inline void generateWave(int shape) {
+  float partials[8];
+  randomPartials(partials);
   buildWave(shape, partials);
 }
 
@@ -149,74 +154,6 @@ struct Osc {
     phase += step;
     return waves[shape][phase >> 22];
   }
-};
-
-struct Drums {
-  void reset(int beat) {
-    kick.tune(random(42, 76));
-    snare.tune(random(130, 265));
-    snareTone = random(2, 11);
-    baseStep = kick.step;
-    kickLength = min(beat * 2 / 5, int(random(3500, 9001)) * 2 / 3);
-    snareLength = min(beat * 2 / 5, int(random(2100, 5401)) * 3 / 5);
-    hatLength = random(620, 2401) * 2 / 3;
-    noiseState = random(1, 0x7fffffff);
-    kickLeft = snareLeft = hatLeft = 0;
-    low = mid = previous = 0;
-  }
-
-  void trigger(bool hitKick, bool hitSnare, bool hitHat, bool pulse, bool downbeat) {
-    if (hitKick) {
-      kickLeft = kickLength;
-      kick.phase = 0;
-      kickPeak = downbeat ? 256 : pulse ? 205 : 155;
-    }
-    if (hitSnare) {
-      snareLeft = snareLength;
-      snare.phase = 0;
-      snarePeak = pulse ? 155 : 85;
-    }
-    if (hitHat) {
-      hatLeft = hatLength;
-      hatPeak = pulse ? 180 : 124;
-    }
-  }
-
-  int sample() {
-    int out = 0;
-    if (kickLeft) {
-      const int sweep = max(0, 832 - (kickLength - kickLeft)) / 4;
-      kick.step = baseStep + (baseStep / 32768) * sweep * sweep;
-      const int level = kickLeft-- * 256 / kickLength;
-      out = (kick.sample() * level / 256) * level * kickPeak / (9 * 65536);
-    }
-    if (snareLeft || hatLeft) {
-      noiseState = 1664525u * noiseState + 1013904223u;
-      const int noise = int(noiseState >> 16) - 32768;
-      if (snareLeft) {
-        mid += (noise - mid) / 2;
-        low += (mid - low) / 5;
-        const int body = snare.sample() * snareTone / 192 + (mid - low) * (14 - snareTone) / 96;
-        const int level = snareLeft-- * 256 / snareLength;
-        out += (body * level / 256) * level * snarePeak / 65536;
-      }
-      if (hatLeft) {
-        const int hiss = (noise - previous) / 54;
-        const int level = hatLeft-- * 256 / hatLength;
-        out += (hiss * level / 256) * level * hatPeak / 65536;
-      }
-      previous = noise;
-    }
-    return out;
-  }
-
- private:
-  Osc kick, snare;
-  uint32_t baseStep, noiseState;
-  int kickLength, snareLength, hatLength, snareTone;
-  int kickPeak, snarePeak, hatPeak;
-  int kickLeft, snareLeft, hatLeft;
-  int low, mid, previous;
 };
 
 template<int length>
@@ -237,16 +174,22 @@ struct Reflection {
   }
 };
 
-// One effect for one or two whole bars. Reuse the existing stereo delay and
-// reverb lines as sends so tails survive the fade without extra audio buffers.
-struct BarEffects {
-  enum Kind { Phaser, Wah, Delay, Reverb, kinds };
-  int kind;
-  uint32_t nextBar, frame, length, cycles;
-  float depth, low, band, memory[4];
-  bool reverse;
+// These sends are fed by the pitched instruments only. Their envelopes
+// close before the existing echoes and room reflections finish decaying.
+struct Sends {
+  int delay = 0, room = 0, dotted = 0;
+};
 
-  void reset() {
+struct BarEffects {
+  enum Kind { Phaser, Wah, Delay, Reverb, Chorus, Dotted, Tremolo };
+  int kind;
+  uint32_t nextBar, frame, length, phase, step;
+  float depth, fadeRate, low, band, memory[4];
+  bool reverse, chill;
+  int16_t chorus[1024];
+
+  void reset(bool relaxed = false) {
+    chill = relaxed;
     kind = -1;
     frame = length = 0;
     nextBar = random(2, 4);
@@ -254,79 +197,182 @@ struct BarEffects {
 
   void downbeat(uint32_t bar, uint32_t frames, int pulses) {
     if (bar != nextBar) return;
-    int pick = random(kind < 0 ? kinds : kinds - 1);
-    kind = pick + (kind >= 0 && pick >= kind);
-    const int bars = random(1, 3);
+    // On a gentle track favor the spatial effects, never the same one twice.
+    uint8_t choices[12];
+    int count = 0;
+    for (auto fx : {Phaser, Wah, Delay, Reverb, Chorus, Dotted, Tremolo}) {
+      if (fx != kind) choices[count++] = fx;
+    }
+    if (chill) {
+      for (auto fx : {Chorus, Chorus, Dotted, Tremolo, Reverb}) {
+        if (fx != kind) choices[count++] = fx;
+      }
+    }
+    kind = choices[random(count)];
+    const int bars = random(1, 3) * (kind >= Chorus ? 2 : 1);
     nextBar += bars + random(2, 6);
-    frame = 0;
+    frame = phase = 0;
     length = frames * bars;
-    depth = random(450, 701) * 0.001f;
+    depth = random(450, 701) * (kind >= Chorus ? .001f : .00035f);
     const int speeds[] = {1, 2, pulses};
-    cycles = kind == Wah ? bars * speeds[random(3)] : 1;
+    int cycles = kind == Wah ? bars * speeds[random(3)] : 1;
+    if (kind == Chorus || kind == Tremolo) {
+      const float period = (kind == Chorus ? 4.9f : 3.2f) * rate;
+      cycles = max(1, int(length / period + .5f));
+    }
+    fadeRate = (kind == Tremolo ? 4.0f * cycles : 8.0f) / length;
+    step = uint32_t(4294967296.0f * cycles / length);
     reverse = random(2);
     low = band = 0;
     std::fill_n(memory, 4, 0.0f);
+    if (kind == Chorus) std::fill_n(chorus, 1024, 0);
   }
 
-  int process(int signal, int &delaySend, int &roomSend) {
-    if (frame >= length) return 0;
-    const float gain = depth * min(1.0f, min(frame, length - frame) * 8.0f / length);
-    const uint32_t pos = frame++;
+  // Fractional delay reads at 1/256 sample resolution. The two sides
+  // drift in opposite directions so the center image stays in tune.
+  int voice(int delay) const {
+    const int i = (frame - (delay >> 8)) & 1023;
+    return chorus[i] + ((chorus[(i - 1) & 1023] - chorus[i]) * (delay & 255) >> 8);
+  }
+
+  void process(int tune, int backing, int drone, int &left, int &right, Sends &send) {
+    if (frame >= length) return;
+    const float edge = fminf(1, min(frame, length - frame) * fadeRate);
+    const float gain = depth * edge * edge * (3 - 2 * edge);
+    ++frame;
+    const int signal = tune + backing + drone;
     if (kind == Delay) {
-      delaySend = int(gain * signal);
-      return 0;
+      send.delay = int(gain * signal);
+      return;
     }
     if (kind == Reverb) {
-      roomSend = int(gain * 1.7f * signal);
-      return 0;
+      send.room = int(gain * 1.7f * signal);
+      return;
     }
-    const int phase = int(pos * cycles * 1024 / length);
-    const float sweep = 0.5f + (reverse ? 1 : -1) * waves[Sine][(phase + 256) & 1023] / 65536.0f;
+    if (kind == Dotted) {
+      send.dotted = int(gain * 1.62f * tune);
+      return;
+    }
+    phase += step;
+    const int i = phase >> 22;
+    const auto &sine = waves[Sine];
+    if (kind == Chorus) {
+      // Interpolate the LFO as well as the audio to avoid pitch steps.
+      const int frac = (phase >> 14) & 255;
+      const int lfo = sine[i] + ((sine[(i + 1) & 1023] - sine[i]) * frac >> 8);
+      const int offset = (reverse ? -48 : 48) * lfo >> 7;
+      low += .5f * (tune + backing - low);
+      chorus[frame & 1023] = constrain(int(low), -32768, 32767);
+      const float trim = gain * .23f * (tune + backing);
+      left += int(gain * .32f * voice(448 * 256 + offset) - trim);
+      right += int(gain * .32f * voice(640 * 256 - offset) - trim);
+      return;
+    }
+    if (kind == Tremolo) {
+      const float level = gain * (tune + backing) / 32768;
+      const float pan = level * .64f * (reverse ? -sine[i] : sine[i]);
+      const float dip = level * .13f * (32768 - sine[(2 * i + 256) & 1023]);
+      left -= int(dip + pan);
+      right += int(pan - dip);
+      return;
+    }
+    const float sweep = 0.5f + (reverse ? 1 : -1) * sine[(i + 256) & 1023] / 65536.0f;
+    int color;
     if (kind == Wah) {
       const float freq = 0.065f + 0.38f * sweep;
       low += freq * band;
       band += freq * (signal - low - 0.52f * band);
-      return int(gain * (0.86f * band - 0.62f * signal));
+      color = int(gain * (0.86f * band - 0.62f * signal));
+    } else {
+      float filtered = signal;
+      const float coefficient = 0.96f - 0.40f * sweep;
+      for (float &state : memory) {
+        const float out = state - coefficient * filtered;
+        state = filtered + coefficient * out;
+        filtered = out;
+      }
+      color = int((filtered - signal) * gain * 0.5f);
     }
-    float filtered = signal;
-    const float coefficient = 0.96f - 0.40f * sweep;
-    for (float &state : memory) {
-      const float out = state - coefficient * filtered;
-      state = filtered + coefficient * out;
-      filtered = out;
+    left += color;
+    right += color;
+  }
+};
+
+// The two echo lines share the original RAM budget. Filter before writing
+// at 16 kHz (ordinary repeats) and 8 kHz (dotted), interpolate on playback.
+struct DottedEcho {
+  int16_t samples[rate * 27 / 64];  // Three dotted eighths at 80 BPM.
+  int tap, index, remaining, tone, smooth, second, third, prevL, prevR, nextL, nextR;
+
+  void reset(int beat) {
+    tap = beat * 3 / 16;
+    std::fill_n(samples, tap * 3, 0);
+    index = remaining = tone = smooth = second = third = prevL = prevR = nextL = nextR = 0;
+  }
+
+  void process(const Sends &send, int phase, int &left, int &right) {
+    // Let all three taps and the filters drain, then skip this path entirely.
+    if (send.dotted) remaining = 3 * tap * 4 + 128;
+    if (!remaining) return;
+    --remaining;
+    tone = (2 * tone + send.dotted) / 3;
+    smooth = (2 * smooth + tone) / 3;
+    if (!phase) {
+      const int first = samples[index < tap ? index + 2 * tap : index - tap];
+      second = (second + 2 * samples[index < 2 * tap ? index + tap : index - 2 * tap]) / 3;
+      third = (third + samples[index]) / 2;
+      samples[index] = constrain(smooth, -32768, 32767);
+      if (++index == tap * 3) index = 0;
+      prevL = nextL;
+      prevR = nextR;
+      // Left, right, left, with increasingly dark, quiet repeats.
+      nextL = (first * 31 + second * 4 + third * 10) / 256;
+      nextR = (first * 6 + second * 18 + third * 2) / 256;
     }
-    return int((filtered - signal) * gain * 0.5f);
+    left += prevL + (nextL - prevL) * phase / 4;
+    right += prevR + (nextR - prevR) * phase / 4;
   }
 };
 
 struct Space {
   void reset(int beat) {
-    // Halve slow beats so the longest echo fits in 30,000 frames.
+    // Halve slow beats so both lines can hold the longest echo.
     if (beat > rate * 3 / 4) beat /= 2;
-    shortTap = beat * random(2, 5) / 4;
+    dotted.reset(beat);
+    shortTap = beat * random(2, 5) / 8;
     mix = random(2, 7);
-    length = beat * 5 / 4;
+    length = beat * 5 / 8;
     std::fill_n(echo, length, 0);
-    index = filtered = 0;
+    index = filtered = phase = feedback = wetL = wetR = 0;
     a.reset();
     b.reset();
     c.reset();
     d.reset();
   }
 
-  void process(int melody, int ambience, int &left, int &right, int delaySend) {
-    const int early = echo[index < shortTap ? index + length - shortTap : index - shortTap];
-    const int late = echo[index];
-    const int extra = delaySend ? delaySend * 27 / (mix * 4) : 0;
-    filtered += (melody + extra + late / 5 - filtered) / 3;
-    echo[index] = constrain(filtered, -32768, 32767);
-    if (++index == length) index = 0;
-    const int l = (early * 4 + late) * mix / 128;
-    const int r = (late * 4 + early) * mix / 128;
+  void process(int melody, int ambience, int &left, int &right, const Sends &send) {
+    int l = wetL, r = wetR;
+    if (!(phase & 1)) {
+      const int early = echo[index < shortTap ? index + length - shortTap : index - shortTap];
+      const int late = echo[index];
+      feedback = late / 5;
+      wetL = (early * 4 + late) * mix / 128;
+      wetR = (late * 4 + early) * mix / 128;
+      l = (l + wetL) / 2;
+      r = (r + wetR) / 2;
+    }
+    const int extra = send.delay ? send.delay * 27 / (mix * 4) : 0;
+    filtered += (melody + extra + feedback - filtered) / 3;
+    if (!(phase & 1)) {
+      echo[index] = constrain(filtered, -32768, 32767);
+      if (++index == length) index = 0;
+    }
+    dotted.process(send, phase, left, right);
+    phase = (phase + 1) & 3;
     left += l + (a.tone + c.tone) / 9;
     right += r + (b.tone + d.tone) / 9;
 
-    const int input = melody + (l + r) / 2 + ambience;
+    const int input = melody + (l + r) / 2 + ambience + send.room;
     const int halfSum = (a.tone + b.tone + c.tone + d.tone) / 2;
     a.push(input, halfSum);
     b.push(input, halfSum);
@@ -335,8 +381,9 @@ struct Space {
   }
 
  private:
-  int16_t echo[rate * 15 / 16];
-  int index, filtered, shortTap, length, mix;
+  int16_t echo[rate * 15 / 32];
+  int index, filtered, shortTap, length, mix, phase, feedback, wetL, wetR;
+  DottedEcho dotted;
   Reflection<1153> a;
   Reflection<1451> b;
   Reflection<1789> c;

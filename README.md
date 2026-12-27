@@ -2,7 +2,7 @@
 
 For the **battery-powered Bluetooth prototype**, see [Pocket Drone Mini](mini/README.md). The same sketch now supports the Adafruit ESP32 Feather V2 and the original ESP32-DevKitM-1. The instructions below cover the wired Pico 2.
 
-A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap **BOOTSEL** once while it plays for a new tonic, scale, tempo (48–240 quarter-note BPM), and time signature (3/4, 4/4, 5/4, 6/8, or 7/8). The drums regroup with each meter.
+A pocket-sized headphone synth for the Raspberry Pi Pico 2. Power it over USB and it starts playing. Tap **BOOTSEL** once while it plays to switch to another of ten electronic styles. Each song rolls its own tonic, scale, tempo (60–180 BPM across the styles) and meter (3/4, 4/4, 5/4, 6/8 or 7/8).
 
 Each drone has two to four layers. Each layer blends two waveforms at the same pitch. At the start of each bar, notes shared with the next chord keep ringing and the others move to nearby chord tones. A gentle pulse follows the meter, including the 2+2+3 grouping in 7/8. The layers fade to silence together and return over several bars. Faster tempos favor shorter swells.
 
@@ -10,38 +10,36 @@ Tap twice quickly to raise the volume or tap twice about a second apart to lower
 
 Hold **BOOTSEL** for about 0.7 seconds to pause. Press it again to resume the same song from where you left off.
 
-Each song generates a syncopated bass riff and a two-bar drum groove. The kick and bass share a pickup. Two short guitar parts answer in gaps in the lead. The bell follows a cycle of three or five eighth notes and leaves room for the snare and horns. The snare plays one short burst, and the hi-hat rests on snare hits. Faster songs have fewer extra drum hits. All of these sounds come from the synth.
+## Hear the instruments
 
-The lead and bass share one of 17 scales, including Hirajoshi, In Sen, Iwato, whole tone, Hungarian minor, and double harmonic. Each song generates three to five motifs of two to four bars each. The synth tries several new rhythms and pitch contours, favoring singable intervals and syncopation against that song's kick and bass. A lead note can slip a sixteenth behind a busy beat. At fast tempos the synth only does this when the next note leaves room.
+- [Relaxed arrangements](output/audio/Pocket-Drone-chill.mp3) includes four web tracks, then two firmware simulations at 0:48. Each 12-second clip has a short fade and a level adjustment for comparison.
+- [Web player reel](output/audio/Pocket-Drone-voices.mp3) opens with three different House songs, then plays the other nine styles. Each excerpt lasts 12 seconds.
+- [Firmware reel](output/audio/Pocket-Drone-firmware.mp3) plays ten excerpts rendered on a computer by the same C++ sketch that runs on both boards. The reel adds 3.9 dB to the default 80% playback level.
 
-The opening riff starts in the first bar. A second instrument picks up its rhythm with a melody of its own. Each motif brings back the opening interval over a chord change, then lands on a chord tone. When a riff returns, its answer moves up or down the scale and gradually comes home. The bass can walk toward the first chord of the next riff, even as the middle sections reshuffle.
+Each song builds three to five four-bar motifs around a progression. The lead, its answering part, the bass and the chords share one of 17 scales, including Hirajoshi, In Sen and whole tone. The style shapes the drum patterns, swing, bass movement and how the hook returns. Songs run for 5–15 minutes. The boards fade down at the end of a phrase and bring up the next song. The browser carries a held note across the change.
 
-Listen for the horns taking over the lead's last bar before a breakdown or on a repeated riff. On alternating breakdowns the lead rests for a bar while the bass plays the hook. The singer borrows a phrase from the current melody, keeping the whole line in one register.
+The browser and boards share 32 instrument designs. Each uses two layers with independent envelopes, so a short mallet strike can fade away while a softer note rings out. Every song varies the harmonics, attack, tuning, filter and balance of the layers. The arrangement favors different sound families for the melody, reply and chords. Each part slowly changes brightness over 16 or 32 bars.
 
-The lead opens in one of four octaves, avoiding the previous song's starting octave. On each pass it climbs or descends one or two octaves toward the returning theme, then comes home. Changes happen one octave at a time between phrases. The bass can hold its register or shift between two octaves, staying below the lead when they play together. The drone chooses its own register.
+About three songs in ten get a more relaxed performance, especially in Deep house and Downtempo. The song keeps its BPM and meter. A softer half-time backbeat sits under staggered chords, sustained bass notes and a shorter call before the original answer. The bass leads the drums back into fuller sections. Even an energetic track can open up briefly during a breakdown.
 
-Each song varies note lengths, drum density, and the timing and strength of stereo echoes. Quarter-note meters get a little swing. Songs play for a randomly chosen 5–15 minutes, then begin fading on a downbeat. Tap BOOTSEL to start a new song sooner.
+The melody and chords can pass through a slow stereo chorus or tremolo that moves across the stereo field. The soloists can also send a phrase into three progressively darker dotted echoes that alternate sides. These effects enter for two or four whole bars. The shorter phaser, wah, delay and reverb treatments still appear. A shared web link recreates the same feel and effects with this version of the composer.
 
-## Instrument sounds and effects
+In most styles the backing chords dip briefly on the kick. House keeps them level. Drums stay dry throughout. The boards synthesize at 32 kHz with up to four melody notes, two bass notes and seven backing notes at once, plus percussion, drone and singing. The two platforms use their own random draws, sequencing and audio engines, so expect different performances of the same styles.
 
-The lead and bass each get a different way to play their notes. Listen for a short pluck, a sustained reed sound, a slow swell, or a ringing overtone. Each part changes style between songs. The attack, note length, and blend of two waveforms vary within each style. The lead filter opens during swells and softens the other attacks. Below C2 the bass adds two quiet upper octaves to help the notes carry on small speakers.
+## Waveform options
 
-By default the lead, bass and drone each have an independent 50% chance of getting freshly generated waveforms. The synth shapes the harmonics to fit the playing style, varying their strength and sign while keeping a strong fundamental in the bass. Preset sounds come from six families with 18 shapes, including 12 suitable for bass. The same riff keeps its sound when it returns.
-
-The lead, guitars, horns and drone occasionally share a phaser, wah, beat-timed delay or reverb. Each effect fades in and out over one or two bars. The next effect waits two to five bars, while the previous echoes decay. The bass and vocals stay out of this effects mix. All percussion goes straight to the dry mix, including the bell.
-
-Use these options to choose the waveform source for the lead, bass and drone. The rest of the band keeps its usual sounds.
+Use these options to choose the waveform source for the lead, bass and drone. The answering part follows the lead’s waveform setting.
 
 | Player | Mixed (default) | Always generated | Presets only |
 | --- | --- | --- | --- |
 | Web address | `?voices=mixed` | `?voices=generated` | `?voices=presets` |
 | Python renderer | `--voices mixed` | `--voices generated` | `--voices presets` |
 | Pi 5 environment variable | `POCKET_DRONE_VOICES=mixed` | `POCKET_DRONE_VOICES=generated` | `POCKET_DRONE_VOICES=presets` |
-| Pico sketch, set `generatedVoicePercent` before compiling | 50 | 100 | 0 |
+| Pico and Feather sketch, set `generatedVoicePercent` before compiling | 50 | 100 | 0 |
 
-The web, Pi 5 and Pico 2 players generate a new singer for each song. The voice keeps its register preference, vowel resonances, brightness, harmonic balance, breath, vibrato speed and depth, pitch glide and softness across phrases. A low lead leaves room for a higher singer. Slow songs allow longer slides between notes. These settings come from the song itself, so the same web link brings back the same singer.
+The web, Pi 5, Feather and Pico 2 players generate a new singer for each song. The voice keeps its register preference, vowel resonances, brightness, harmonic balance, breath, vibrato speed and depth, pitch glide and softness across phrases. A low lead leaves room for a higher singer. Slow songs allow longer slides between notes. These settings come from the song itself, so the same web link brings back the same singer.
 
-Each phrase starts on a beat and follows the current melody. The first phrase waits a randomly chosen 6–20 seconds before entering. If you edit the web lyric tables, run `node scripts/generate-pico-lyrics.cjs` to refresh the Pico's pronunciation tables before compiling.
+Each phrase starts on a beat and follows the current melody. The first phrase waits a randomly chosen 6–20 seconds before entering. If you edit the web lyric tables, run `node scripts/generate-pico-lyrics.cjs` to refresh the boards' pronunciation tables before compiling.
 
 ## Assemble
 
@@ -50,6 +48,10 @@ Each phrase starts on a beat and follows the current melody. The first phrase wa
 - Set the pack to low gain and plug headphones into the headphone jack. Use USB for power. The Uno R3 is unnecessary for this build.
 
 ## Upload
+
+For the **Pico 2**, hold BOOTSEL while connecting USB, release it, then copy [PocketDrone-Pico2.uf2](output/firmware/PocketDrone-Pico2.uf2) to the mounted board. The board restarts automatically. For the **Adafruit Feather ESP32 V2**, use the [Feather build](output/firmware/PocketDrone-Feather-V2.zip) with the instructions in the ZIP or follow the [Arduino IDE steps](mini/README.md). Both targets compile and the sketch has been tested on a computer. Playback of this revision still needs verification on the devices.
+
+### Build the Pico 2 sketch from source
 
 In Arduino IDE settings add this board manager URL:
 `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`
@@ -62,11 +64,9 @@ The sketch uses the core's I2S library with GP9 data, GP10 bit clock, GP11 word 
 
 Open `public/index.html` in your browser. For Laravel Forge, use an HTML site with `/public` as the web directory.
 
-The web player is the test bed for the next version of the music. It generates the score and sound locally, with no samples or music service. The hardware players still use their existing arrangements and instruments.
+The web player generates the score and sound locally, with no samples or music service.
 
 **Style** is automatic by default. Both **Randomize** and the next automatic song choose a different style from the current one. Open the song settings and pick a style to keep it across tracks. The editor previews its tempo, meter and scale while respecting any settings you already fixed.
-
-[Listen to the electronic styles](output/audio/Pocket-Drone-electronic.mp3) in 15-second chapters. The reel opens with House, Deep house, UK garage, Techno and Acid house. The second half covers Trance, Breakbeat, Drum & bass, Synthwave and Downtempo.
 
 `public/web-score.js` generates a progression and three to five four-bar motifs for each song. Style guides the harmony, melodic phrasing, bass motion and the way the theme returns. Automatic tempos range from 60 to 180 BPM across the ten styles. Manual settings allow all 48–240 BPM in every style.
 
@@ -78,7 +78,7 @@ Click the song values or the sliders icon in the bottom bar to edit the music. T
 
 Changing a value sets it to **Fixed**. To keep a value you already like without restarting the song, tap **Auto** beside it and then **Apply**. **Randomize** and automatic song changes keep fixed choices and generate everything else. Tap **Fixed** to return one value to its original generated choice, or **Reset to auto** for all five, then apply. Shared links and track history include the fixed choices.
 
-To share a song, copy the full web address while it plays. The `#song=` part recreates the track from the beginning, including the instruments, arrangement, lyrics, effects, length, and landscape. Both listeners need the same version of the composer to hear the same arrangement. Older links still open with their original seeds and landscape. House keeps its original style number. The other nine slots now play electronic styles. A listener may need to press **Play**. Each listener gets a new random song when it ends. **Randomize** and track changes update the address automatically. If you opened a local HTML file, use the hosted site's address with the same `#song=` suffix to share it with someone else.
+To share a song, copy the full web address while it plays. The `#song=` part recreates the track from the beginning, including the instruments, arrangement, lyrics, effects, length, and landscape. Both listeners need the same version of the composer to hear the same arrangement. Older links still open with their original seeds and landscape. Older links can sound different after updates to the instrument bank or composer. A listener may need to press **Play**. Each listener gets a new random song when it ends. **Randomize** and track changes update the address automatically. If you opened a local HTML file, use the hosted site's address with the same `#song=` suffix to share it with someone else.
 
 Use your keyboard's **Play/Pause** key to pause or resume, **Next Track** to generate a new song, and **Previous Track** to restart the preceding song with its original landscape. You can go back up to 20 tracks, including automatic song changes. History stays in this tab and survives reloads when session storage is available. Skipping while paused keeps playback paused.
 
@@ -88,18 +88,20 @@ The web and Pi 5 players share 20 procedurally drawn landscapes. They include a 
 
 ## Raspberry Pi 5 and Pirate Audio PIM483
 
-The native player in `pi5/` shares the web preview's playback clock, synth core and landscape code. It runs offline and sends music to the PIM483 line output. The LCD shows the artwork, key, BPM, meter, and scale. Use **A** to randomize and **B** to pause or resume. **X/Y** adjust the active output's system volume in 5-point steps, and the LCD shows that volume. The player starts with the output's saved system volume.
+The native player in `pi5/` shares the web preview's landscape code and uses the earlier arrangement. It runs offline and sends music to the PIM483 line output. The LCD shows the artwork, key, BPM, meter, and scale. Use **A** to randomize and **B** to pause or resume. **X/Y** adjust the active output's system volume in 5-point steps, and the LCD shows that volume. The player starts with the output's saved system volume.
 
 Hold **B** for two seconds to open Bluetooth audio. Put the headphones into pairing mode, browse with **X/Y**, and press **A** to connect. Choose **Wired · PIM483** to return to the line output. Bluetooth playback uses the Pi's built-in radio with BlueZ and PipeWire.
 
 Enable `dtparam=spi=on`, `dtoverlay=hifiberry-dac`, and `gpio=25=op,dh` in the Pi's boot config. The player uses Node.js 22 or newer, PipeWire, and the `PIL`, `spidev`, and `lgpio` Python modules. Install the locked Node dependencies with `npm ci --prefix pi5` during setup, or transfer a matching Linux ARM64 install to an offline Pi. `python3 pi5/pim483_player.py` starts the player from this checkout. The included systemd user unit uses the deployed paths under `~/PocketDrone-native` and `~/.local/lib/pocket-drone` and starts the player when the Pi user session starts.
 
-## Hear a closer preview on your computer
+## Earlier Python preview
 
-Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview using the Pico's arrangement, waveforms, drum synthesis and room effects. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. The lead climbs an octave around 7 seconds and another around 11 seconds. The bass takes the hook at 16 seconds. Listen for the lead returning to its opening octave around 43 seconds. Keep the seed and switch between `--voices presets` and `--voices generated` to hear the same performance with different instruments. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
+Run `python3 render_preview.py` from this folder to create `PocketDrone-preview.wav`. The Python renderer makes a 32 kHz stereo instrumental preview of the earlier arrangement. Use the firmware reel above for the current electronic styles. Run `python3 render_preview.py --seed 41 --seconds 64` to recreate the included F♯ minor blues preview at 107 BPM. The lead climbs an octave around 7 seconds and another around 11 seconds. The bass takes the hook at 16 seconds. Listen for the lead returning to its opening octave around 43 seconds. Keep the seed and switch between `--voices presets` and `--voices generated` to hear the same performance with different instruments. Omit the seed for a new song. Each player has its own random number generator. The web, Pi and Pico versions also synthesize vocals.
 
 ## Checks without audio hardware
 
+- After editing `public/instruments.js` or the style palettes in `public/web-score.js`, run `node scripts/generate-instruments.cjs` to rebuild `InstrumentBank.h`. Run `node scripts/generate-instruments.cjs --check` to detect stale tables.
+- Run `c++ -std=c++17 -O2 -I. scripts/check-score.cpp -o /tmp/check-score && /tmp/check-score` to check the firmware sequencer across styles, keys, meters and scales.
 - Run `node scripts/check-web-music.cjs` to check the web score across all key, scale and meter combinations and 500 random songs.
 - Open `scripts/check-web-audio.html` in a desktop browser to render eleven minutes offline and check transitions, source cleanup, clipping and gaps.
 - Run `node scripts/check-track-history.cjs` to verify shared links, automatic changes and replay in a fresh tab.

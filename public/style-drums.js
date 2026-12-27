@@ -110,40 +110,101 @@ const styleDrums = (() => {
     return { anchor, pickup };
   }
 
-  function play(id, { drums, skin, hitNoise, drumOutput, air, between, wobble },
-    { scene, when, position: i, duration, pulse, bar, energy, intro, ending }) {
+  function play(id, { drums, skin, hitNoise, drumOutput, air, between, wobble, toneSeed = 0.5 },
+    { scene, when, position: i, duration, pulse, bar, energy, intro, ending, chill = scene.song.groove.chill }) {
     if (intro) return { kick: false, snare: false };
     const { song: { groove }, drumSet: kit, bpm } = scene;
     const pattern = groove.drums[bar];
-    const kick = pattern.kicks[i] && (energy > 0 || !i);
+    let kick = pattern.kicks[i] && (energy > 0 || !i);
     const accent = energy > 0 && pattern.accents[i];
-    const snare = energy > 0 && pattern.snares[i];
-    const hat = energy > 0 && pattern.hats[i];
+    let snare = energy > 0 && pattern.snares[i];
+    let hat = energy > 0 && pattern.hats[i];
+    const clap = id === 'garage' ? snare :
+      accent && (id === 'house' || id === 'trance' || id === 'deep' || id === 'acid');
+    // Stretch the backbeat over a bar. Let the original kick pattern
+    // supply a pickup on the answering bar, or a syncopation on the call.
+    if (chill) {
+      const middle = groove.middle;
+      if (energy === 1) {
+        const early = (id === 'garage' || id === 'breaks' || id === 'dnb') && i > 1 && i === middle - 1;
+        kick &&= !i || (bar % 2 ? i > middle && i <= middle + 2 : early);
+        snare = i === middle;
+        hat &&= i === middle - 1 || i === scene.stepsPerBar - 1 || (bar === 3 && i === middle + 1);
+      } else if (energy >= 2) {
+        snare ||= clap;
+        hat &&= !pulse;
+      }
+      hat &&= !kick && !snare;
+    }
     const level = energy === 3 ? 1 : energy === 2 ? 0.92 : energy === 1 ? 0.80 : 0.52;
     const profile = profiles[id];
-    const strength = profile.kick * (pulse ? 1 : between(0.63, 0.82)) * (energy ? 1 : level);
+    const strength = profile.kick * (pulse ? 1 : between(0.63, 0.82)) * (chill ? 0.84 * level : energy ? 1 : level);
     const at = when + (id === 'down' ? 0.013 + wobble(0.008) : 0);
     const touch = level * between(0.78, 0.94);
+    // One kit per song, from damped to bright. Reuse the drum set's physical
+    // parameters so changing a sound never advances the rhythm generator.
+    const tone = toneSeed * 2 - 1;
     if (kick) {
-      const low = profile.pitch + kit.kick.pitch * 0.24;
+      const { pitch, sweep, click, decay } = kit.kick;
+      const low = profile.pitch + pitch * 0.24;
       const hard = id === 'techno' || id === 'breaks' || id === 'dnb';
       const soft = id === 'deep' || id === 'down';
-      skin(when, low * (hard ? 4.6 : 3.7), low, hard ? 0.029 : 0.045,
-        Math.min(duration * 2.45, profile.decay), 0.20 * strength);
-      hitNoise(when, soft ? 1150 : 2400, 0.8, 0.038, (soft ? 0.054 : 0.097) * strength, drumOutput);
+      // A harder beater excites a second, quick drumhead mode. Tighter
+      // heads settle faster, leaving room between successive bass notes.
+      const bite = (0.5 + 28 * click + 0.23 * tone) * (chill ? 0.5 : 1);
+      const drop = (!chill && hard ? 0.029 : 0.045) * (1.28 - 0.28 * bite);
+      const length = Math.min(duration * 2.45, profile.decay * (0.49 + 3.4 * decay));
+      skin(when, low * (chill ? 2.35 : hard ? 4.6 : 3.7) * (0.44 + 0.28 * sweep), low, drop,
+        length, (0.21 - bite * 0.014) * strength);
+      if (bite > 0.85) {
+        skin(when, low * 5.3, low * 2.17, drop * 0.49, 0.091, (bite - 0.85) * 0.052 * strength);
+      }
+      hitNoise(when, (chill || soft ? 1150 : 2400) * bite, 0.8, 0.038,
+        (chill ? 0.024 : soft ? 0.054 : 0.097) * (0.41 + 0.55 * bite) * strength, drumOutput);
+    }
+    if (chill) {
+      // A soft rim and wires just behind the pulse, with a brushed tick
+      // in the gaps. No clap stack, bright crash layer or sixteenth fills.
+      if (snare) {
+        const t = at + 0.015 + wobble(0.004);
+        const hz = 100 + kit.snare.tone * 0.38;
+        skin(t, hz * 1.27, hz, 0.021, 0.172, touch * 0.053);
+        skin(t, hz * 2.72, hz * 2.48, 0.015, 0.082, touch * 0.026);
+        hitNoise(t, 930 + kit.snare.cutoff * 0.28, 0.87, kit.snare.decay + 0.09,
+          touch * kit.snare.noise, drumOutput, 0.006);
+      }
+      if (hat) {
+        hitNoise(at + 0.008, 1250 + kit.hat.cutoff * 0.52, 1.1, 2.9 * kit.hat.decay,
+          0.039 * touch, air, 0.007);
+      }
+      return { kick, snare };
     }
     const open = id === 'house' || id === 'trance' || id === 'deep' ? !pulse : ending && energy >= 2;
     const hats = hat && id !== 'down' ? touch * (pulse ? 0.51 : 0.84) : 0;
     const backbeat = id === 'dnb' || id === 'breaks' ? 1.22 : id === 'acid' || id === 'techno' ? 0.54 : 1;
     drums(kit, at, snare ? touch * backbeat : 0, hats, duration, open);
-    if (hat && id === 'techno' && !pulse) hitNoise(when, 6200, 1.15, 0.205, 0.064 * touch, air);
-    if (hat && open && (id === 'house' || id === 'trance')) hitNoise(when, 6700, 1.05, 0.28, 0.062 * touch, air);
-    const clap = id === 'garage' ? snare :
-      accent && (id === 'house' || id === 'trance' || id === 'deep' || id === 'acid');
+    // Closely spaced, inharmonic modes give some cymbals a metallic edge.
+    // Only the existing noise sources draw from the performance stream.
+    const { cutoff, resonance, splash, metal } = kit.hat;
+    if (hats && metal > 0.012) {
+      const ring = metal * hats * (0.52 + 0.23 * tone);
+      const length = open ? splash : 0.046;
+      skin(at + 0.005, cutoff * 1.05, cutoff, 0.009, length, ring);
+      skin(at + 0.005, cutoff * 1.26, cutoff * 1.21, 0.009, length * 0.71, ring * 0.66);
+    }
+    if (hat && id === 'techno' && !pulse) {
+      hitNoise(when, 2600 + cutoff * 0.54, resonance, splash * 2.6, 0.064 * touch, air);
+    }
+    if (hat && open && (id === 'house' || id === 'trance')) {
+      hitNoise(when, 3100 + cutoff * 0.54, resonance, splash * 3.5, 0.062 * touch, air);
+    }
     if (clap) {
       const volume = id === 'deep' || id === 'garage' ? 0.076 : 0.113;
+      const center = 940 + kit.snare.cutoff * 0.24 + tone * 310;
       for (const offset of clapOffsets) {
-        hitNoise(when + offset, 1520, 0.96, offset < 0.02 ? 0.030 : 0.19, volume * touch, drumOutput);
+        const last = offset === clapOffsets[2];
+        hitNoise(when + offset, center * (last ? 0.89 : 1.18), kit.snare.resonance + 0.18,
+          last ? 2.32 * kit.snare.decay : 0.03, volume * touch, drumOutput);
       }
     }
     if (id === 'techno' && accent) {
@@ -154,8 +215,9 @@ const styleDrums = (() => {
     } else if (id === 'synthwave') {
       // A hard stop on the noise tail suggests a gated snare without reverb.
       if (snare) {
-        skin(when, 276, 149, 0.051, 0.23, 0.055 * touch);
-        hitNoise(when + 0.018, 1940, 0.8, 0.177, 0.11 * touch, drumOutput, 0.038);
+        const head = 80 + kit.snare.tone * 0.36;
+        skin(when, head * 1.85, head, 0.051, 0.23, 0.055 * touch);
+        hitNoise(when + 0.018, 1940 + tone * 520, 0.8, 0.177, 0.11 * touch, drumOutput, 0.038);
       }
       if (accent && energy > 1) {
         const tone = ending ? 102 : 168;

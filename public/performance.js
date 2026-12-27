@@ -1,5 +1,72 @@
 // Web prototype. Reuse each part's spectrum while varying its envelope,
 // tuning and filter on the audio clock.
+// Only lead, reply and keys pass through this stage. The echo is a send
+// from the two soloists so a held chord can't fill up all three taps.
+function createWebEffects(audio, input, output) {
+  const music = audio.createGain();
+  const pan = audio.createStereoPanner();
+  music.connect(pan);
+  pan.connect(input);
+
+  function tap(source, delay, cutoff, level, side) {
+    const line = audio.createDelay(delay);
+    const tone = audio.createBiquadFilter();
+    tone.frequency.value = cutoff;
+    tone.Q.value = -4;
+    const gain = audio.createGain();
+    gain.gain.value = level;
+    const stereo = audio.createStereoPanner();
+    stereo.pan.value = side;
+    source.connect(line);
+    line.connect(tone);
+    tone.connect(gain);
+    gain.connect(stereo);
+    stereo.connect(output);
+    return { tone, time: line.delayTime, mix: gain.gain };
+  }
+
+  // Fixed size, progressively darker taps. Only the input is faded,
+  // allowing the last notes to finish after the send closes.
+  const dotted = audio.createGain();
+  dotted.gain.value = 0;
+  const taps = [];
+  let source = dotted;
+  for (const [i, level] of [.12, .07, .04].entries()) {
+    const echo = tap(source, .6, 2900 - i * 490, level, i === 1 ? .66 : -.66);
+    taps.push(echo.time);
+    source = echo.tone;
+  }
+  const chorus = [-1, 1].map(side => tap(music, .03, 3700, 0, side * .86));
+
+  function play(kind, when, duration, depth, reverse, bpm, ramp) {
+    if (kind === 'dotted') {
+      const spacing = .75 * (bpm < 80 ? 30 : 60) / bpm;
+      for (const time of taps) time.value = spacing;
+      ramp(dotted.gain, 0, 1.62);
+      return;
+    }
+    // Use audio-clock curves instead of running free oscillators. This
+    // keeps the motion repeatable, including after pausing or skipping.
+    const cycles = Math.max(1, Math.round(duration / (kind === 'chorus' ? 4.9 : 3.2)));
+    const curve = fn => Float32Array.from({ length: cycles * 96 + 1 }, (_, i) => {
+      const phase = (reverse ? -1 : 1) * 2 * Math.PI * i / 96;
+      const edge = Math.min(1, i / 24, (cycles * 96 - i) / 24);
+      return fn(phase, edge * depth);
+    });
+    if (kind === 'chorus') {
+      ramp(music.gain, 1, -.23);
+      chorus.forEach(({ time, mix }, i) => {
+        ramp(mix, 0, .32);
+        time.setValueCurveAtTime(curve(t => .014 + .006 * i + (i ? -1 : 1) * .0015 * Math.sin(t)), when, duration);
+      });
+    } else {
+      pan.pan.setValueCurveAtTime(curve((t, amount) => .64 * amount * Math.sin(t)), when, duration);
+      music.gain.setValueCurveAtTime(curve((t, amount) => 1 - .13 * amount * (1 - Math.cos(2 * t))), when, duration);
+    }
+  }
+  return { music, dotted, play };
+}
+
 function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, noiseSource, wave }) {
   const between = (lo, hi) => lo + (hi - lo) * random();
   const wobble = width => (random() + random() - 1) * width;
@@ -9,24 +76,26 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     source.connect(node);
     node.connect(output);
   }
-  function channel(frequency, pan, room, echo) {
+  function channel(frequency, pan, room, echo, route = 'lead') {
     const filter = audio.createBiquadFilter();
     filter.frequency.value = frequency;
     filter.Q.value = -4;
     const side = audio.createStereoPanner();
     side.pan.value = pan;
     filter.connect(side);
-    side.connect(effects.input);
+    side.connect(route === 'ambient' ? effects.input : effects.music);
+    if (route === 'lead') side.connect(effects.dotted);
     if (room) send(side, space.room, room);
     if (echo) send(side, space.delay, echo);
     return filter;
   }
 
-  const vocal = channel(3400, 0.05, 1.76, 0.42);
-  const drone = channel(830, 0, 0.34, 0);
-  const melody = channel(3950, -0.09, 1.15, 0.52);
-  const reply = channel(3650, 0.24, 1.08, 0.49);
-  const keys = [channel(3100, -0.47, 0.79, 0), channel(3100, 0.46, 0.79, 0)];
+  const vocal = channel(3400, 0.05, 1.76, 0.42, 'ambient');
+  const drone = channel(830, 0, 0.34, 0, 'ambient');
+  const melody = channel(5800, -0.16, 1.30, 0.59);
+  const reply = channel(5400, 0.24, 1.23, 0.54);
+  const overtones = [channel(6700, 0.39, 1.54, 0.68), channel(6300, -0.35, 1.45, 0.62)];
+  const keys = [channel(3100, -0.47, 0.79, 0, 'keys'), channel(3100, 0.46, 0.79, 0, 'keys')];
   const low = audio.createBiquadFilter();
   low.frequency.value = 1130;
   low.Q.value = -5;
@@ -34,60 +103,6 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
   const air = audio.createStereoPanner();
   air.pan.value = 0.29;
   air.connect(drumOutput);
-
-  // Local oscillators only. Keep one spectrum per part, then shape individual
-  // notes with the sequencer's pitch slides, pulse accents and filter motion.
-  function instrument(partials, edge, style, bass = false) {
-    const position = between(0.16, 0.43) * Math.PI;
-    const color = between(0.24, 0.61);
-    const sustain = between(0.79, 1.22);
-    const stretch = between(0.998, 1.002);
-    // Retain the per-instrument draw for House so links replay their original performances.
-    const brightness = between(0.72, 1.24);
-    if (['round', 'pluck', 'pulse', 'pad', 'stack', 'acid', 'reese'].includes(style)) {
-      const width = 0.18 + color * 0.5;
-      const partial = h => {
-        const pulse = Math.sin(h * Math.PI * width) / Math.sin(Math.PI * width);
-        const slope = style === 'round' ? 2.1 : style === 'pad' ? 1.42 : 0.92;
-        const level = style === 'pulse' || (style === 'acid' && width < 0.37)
-          ? pulse : 1 + color * Math.cos(h * position);
-        return level / h ** slope + 0.18 * (partials[h - 1] || 0);
-      };
-      const spectrum = Array.from({ length: bass ? 32 : 18 }, (_, i) => i ? partial(i + 1) : 1);
-      const body = wave(spectrum);
-      const widthCents = (style === 'reese' ? 17 : style === 'stack' ? 9 : 5) * sustain;
-      return { style, body, bass, color, sustain, widthCents, brightness, electronic: true };
-    }
-    if (style === 'sub') {
-      const body = wave([1, 0.12 + color * 0.35, 0.14, (partials[3] ?? 0) * 0.12]);
-      return { style, bass, body, attack: 0.011, decay: 1.15 * sustain };
-    }
-    if (style === 'organ') {
-      // A sustained drawbar chord with a quieter, slightly drifting rank.
-      const drawbars = [1, color, 0.32, 0.16, 0.055, color / 5, 0, 0.08];
-      const body = wave(drawbars.map((level, h) => level + (partials[h] ?? 0) * 0.36));
-      return { style, body, rank: wave(edge), stretch, attack: 0.024 + 0.09 * color };
-    }
-    const key = style === 'tine' || style === 'bell';
-    const body = [1], strike = [0.06];
-    for (let h = 2; h <= 10; ++h) {
-      const mode = Math.sin(h * position) / (Math.sin(position) * h);
-      const source = partials[h - 1] ?? 0;
-      let partial;
-      if (style === 'saw') partial = (1 + color) / h + source * 0.25;
-      else if (bass) partial = 0.59 * (h === 2 ? 1 : mode + 0.6 / h) + source * 0.29;
-      else partial = 0.34 / h ** 1.41 + source * 0.12;
-      body.push(partial);
-      strike.push((edge[h - 1] ?? 0) * 0.45 + source * 0.3 + mode * 1.7 / Math.sqrt(h));
-    }
-    const [attack, decay, bend, bite, ring, ratio] =
-      style === 'saw' ? [0.006, 0.44, 0, 0.25, 0.16, 1.008]
-      : style === 'bell' ? [0.005, 0.42, 2, 0.26, 0.37, 2.98]
-      : bass ? [0.011, 0.78, 9, 0.24, 0.18, 0]
-      : [0.008, 0.97, 3, 0.38, 0.54, 4.019];
-    return { body: wave(body), strike: wave(strike), style, bass, key,
-      attack, decay: decay * sustain, bend, bite, ring, stretch: ratio * stretch };
-  }
 
   let lead, answer, bass, backing, pocket, kit, comp;
   function start(scene) {
@@ -98,20 +113,36 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     mixOutput.gain.value = 2.15 * profile.gain;
     const other = song.motifs[1].shape;
     const edge = generated.lead?.[2] ?? harmonics[scene.lead.edge];
-    const mainVoice = choose(random, profile.lead);
-    const otherVoice = choose(random, profile.answer.filter(style => style !== mainVoice));
-    lead = instrument(generated.lead?.[0] ?? harmonics[leadShape], edge, mainVoice);
-    answer = instrument(generated.lead?.[1] ?? harmonics[other], edge, otherVoice);
-    bass = instrument(generated.bass?.[0] ?? harmonics[scene.bass.shape],
-      generated.bass?.[1] ?? harmonics[scene.bass.edge], choose(random, profile.bass), true);
-    backing = instrument(harmonics[scene.pad.shapes[0]], harmonics[scene.pad.shapes[1]],
-      choose(random, profile.chords));
-    if (id === 'deep' || id === 'down') {
+    const { chill } = song.groove;
+    const pool = part => chill && (part === 'chords' || random() < .72) ? mellowVoices[part] : profile[part];
+    const mainVoice = choose(random, pool('lead'));
+    const otherVoice = choose(random, voices.contrast(pool('answer'), mainVoice));
+    lead = makeInstrument(mainVoice, generated.lead?.[0] ?? harmonics[leadShape], edge, random, wave);
+    answer = makeInstrument(otherVoice, generated.lead?.[1] ?? harmonics[other], edge, random, wave);
+    bass = makeInstrument(choose(random, pool('bass')), generated.bass?.[0] ?? harmonics[scene.bass.shape],
+      generated.bass?.[1] ?? harmonics[scene.bass.edge], random, wave, true);
+    const separate = voices.contrast(pool('chords'), mainVoice, otherVoice);
+    backing = makeInstrument(choose(random, separate.length ? separate : profile.chords),
+      harmonics[scene.pad.shapes[0]], harmonics[scene.pad.shapes[1]], random, wave);
+    drone.frequency.value = 400 + 850 * scene.drone[0].phase;
+    if (chill) {
+      for (const v of [lead, answer, backing, bass]) {
+        v.attack += v.bass ? .009 : .018;
+        v.rise += .025;
+        v.bend *= .42;
+        v.mix *= .79;
+        v.cutoff *= .72;
+        v.decay *= 1.32;
+        v.release *= 1.22;
+      }
+      overtones.forEach(node => node.frequency.value = 3100);
+    }
+    if (chill || id === 'deep' || id === 'down') {
       melody.frequency.value = 2240;
       reply.frequency.value = 1960;
       keys.forEach(key => key.frequency.value = 1570);
     }
-    if (id === 'acid') low.frequency.value = 3300;
+    if (!chill && id === 'acid') low.frequency.value = 3300;
     if (id === 'breaks' || id === 'dnb') low.frequency.value = 1460;
     // A kick can open a pocket in the chords without turning down the
     // melody, ambience or percussion. House keeps its original dry routing.
@@ -121,13 +152,14 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
       return gain;
     });
     const introBars = id === 'down' && scene.pad.chance < 0.39 ? 1 : 0;
-    pocket = { introBars, snare: between(0.005, 0.02), lead: between(0.004, 0.018), brush: between(0.71, 1.08),
+    pocket = { bar: 0, introBars, snare: between(0.005, 0.02), lead: between(0.004, 0.018), brush: between(0.71, 1.08),
       spread: between(0.004, 0.011), gate: between(0.78, 1.01), reverse: random() < 0.4,
       grace: random() < 0.66, pattern: accompaniment(id, scene) };
     pocket.duck = id === 'trance' ? 0.74 : id === 'synthwave' || id === 'deep' ? 0.52 : 0.28;
+    if (chill) pocket.duck *= .38;
     pocket.cycle = [4, 8, 16][song.groove.turnBars - 2];
     pocket.kit = song.groove.drumVoice;
-    kit = { drums, skin, hitNoise, drumOutput, air, between, wobble };
+    kit = { drums, skin, hitNoise, drumOutput, air, between, wobble, toneSeed: (scene.lengthRoll * 17) % 1 };
   }
 
   function hitNoise(when, frequency, resonance, duration, peak, output, rise = 0.0025) {
@@ -162,88 +194,57 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     return osc;
   }
 
-  // A resonant envelope gives each step its own articulation. The bass
-  // sweeps through a longer cycle, even while its pitches repeat.
-  function synthNote(voice, output, pitch, when, hold, amplitude, accent, motion, from) {
-    const { body, style, sustain, color, widthCents } = voice;
-    const acid = style === 'acid', pad = style === 'pad', reese = style === 'reese';
-    const pluck = style === 'pluck', wide = pad || reese || style === 'stack';
-    const attack = Math.min(hold * 0.3, pad ? 0.13 : reese ? 0.035 : wide ? 0.018 : 0.005);
-    const decay = sustain * (pad ? 3.7 : reese ? 2 : pluck ? 0.19 : acid ? 0.24 : 0.72);
-    const tail = pad ? 0.85 : voice.bass ? 0.083 : pluck ? 0.26 : 0.34;
-    const filter = audio.createBiquadFilter();
-    filter.Q.value = acid ? 4.7 + color * 4.6 : pluck ? 3.6 : voice.bass ? 0.5 : -2;
-    const top = voice.brightness * (acid ? 320 + 1920 * motion * accent ** 2
-      : reese ? 310 + motion * 870 : pitch * (2.5 + (pluck ? 11 : 6) * motion + color));
-    const bottom = acid ? 140 + motion * 230 : pitch * (pad ? 2.8 : reese ? 4.1 : 1.65);
-    const opened = when + attack;
-    filter.frequency.setValueAtTime(Math.min(top, pitch * 2), when);
-    filter.frequency.exponentialRampToValueAtTime(Math.min(9800, top), opened);
-    filter.frequency.exponentialRampToValueAtTime(bottom, opened + Math.min(hold, decay * 0.9));
-    filter.connect(output);
-    const peak = amplitude * (reese ? 0.95 : wide ? 0.78 : acid ? 0.88 : 1);
-    function layer(detune, level) {
-      const osc = resonator(filter, body, pitch, when, peak * level, attack, hold, decay, tail);
-      if (from !== undefined) {
-        osc.frequency.setValueAtTime(frequency(from), when);
-        osc.frequency.exponentialRampToValueAtTime(pitch, when + Math.min(0.093, hold * 0.57));
-      }
-      osc.detune.value = detune;
-    }
-    layer(0, 1);
-    if (wide) {
-      layer(widthCents, 0.45);
-      layer(-widthCents, 0.45);
-    }
-  }
-
+  // The two layers have independent time constants. A hard stroke brings
+  // out the upper modes. Long notes open into vibrato after the attack.
   function note(voice, output, midi, when, hold, peak, accent = 1, motion = 0.5, from) {
-    const hz = frequency(midi);
     const touch = between(0.86, 1.25);
-    const tail = voice.bass ? 0.11 : Math.min(0.82, 0.32 + hold * 0.51);
-    const amplitude = peak * accent * between(0.92, 1.065);
-    const pitch = hz * 2 ** (wobble(voice.bass ? 1 : 3) / 1200);
-    if (voice.electronic) return synthNote(voice, output, pitch, when, hold, amplitude, accent, motion, from);
-    const attack = Math.min(hold * 0.35, voice.attack * touch);
-    if (voice.style === 'sub') {
-      const sub = resonator(output, voice.body, pitch, when, amplitude * 0.88, attack, hold, voice.decay, tail);
-      sub.detune.setValueAtTime(74 * accent, when);
-      sub.detune.setTargetAtTime(0, when, 0.024);
-      return;
-    }
-    if (voice.style === 'organ') {
-      resonator(output, voice.body, pitch, when, amplitude * 0.78, attack, hold, 5, 0.22);
-      resonator(output, voice.rank, pitch * voice.stretch, when, amplitude * 0.25, attack * 0.65, hold, 2, 0.18);
-      return;
-    }
-    // The upper modes lose energy sooner. Play harder to keep them audible
-    // longer. A shared low-pass at the output would dull the next attack too.
-    const wood = audio.createBiquadFilter();
-    wood.Q.value = -3;
-    const edge = voice.bass ? 11 : voice.style === 'saw' ? 12 : 7;
-    wood.frequency.setValueAtTime(pitch * edge * accent, when);
-    wood.frequency.exponentialRampToValueAtTime(pitch * (voice.bass ? 2.55 : 1.95),
-      when + hold * 0.74 + tail * 0.24);
-    wood.connect(output);
-    const body = resonator(wood, voice.body, pitch, when, amplitude, attack, hold, voice.decay, tail);
-    body.detune.setValueAtTime(voice.bend * accent, when);
-    body.detune.linearRampToValueAtTime(0, when + Math.min(hold, 0.073));
-    const transient = Math.min(hold + tail, voice.ring);
-    resonator(wood, voice.strike, pitch * 1.003, when, amplitude * accent * voice.bite,
-      attack * 0.71, transient * 0.82, transient * 0.20, transient * 0.18);
+    const solo = voice === lead || voice === answer;
+    const broad = voice.decay >= .84;
+    // Let slow attacks sing over the beat and let resonant plucks ring
+    // through the spaces between notes. Keep accompaniment stabs tight.
+    if (solo && broad) hold *= 1.11;
+    const tail = voice.release * (solo ? 1.48 : 1);
+    const amplitude = peak * accent * between(0.92, 1.065) * voice.level;
+    const pitch = frequency(midi) * 2 ** (wobble(voice.bass ? 1 : 3) / 1200);
+    const attack = Math.min(hold * 0.32, voice.attack * touch);
+    const colorRise = Math.min(hold * 0.55, voice.rise * touch);
+    // A slower independent cycle opens different parts of the ensemble
+    // as the same phrase comes around again. The note pattern stays put.
+    const period = voice.tint < .5 ? 16 : 32;
+    const shade = Math.sin(2 * Math.PI * (voice.tint + pocket.bar / period));
+    const brightness = (0.42 + 1.06 * motion) * accent * (1 + .24 * shade);
+    const filter = audio.createBiquadFilter();
+    filter.Q.value = voice.resonance;
+    const bottom = pitch * voice.floor;
+    const top = Math.min(9800, Math.max(bottom, pitch * voice.cutoff * brightness));
+    const open = when + attack;
+    filter.frequency.setValueAtTime(Math.min(pitch * 2, top), when);
+    filter.frequency.exponentialRampToValueAtTime(top, open);
+    filter.frequency.exponentialRampToValueAtTime(bottom, open + Math.min(hold, voice.decay * 0.87));
+    filter.connect(output);
 
-    if (voice.bass) {
-      hitNoise(when, 750, 0.85, 0.075, amplitude * 0.24, output);
-    } else if (voice.key) {
-      // A slightly inharmonic, velocity-sensitive tine fades before the key.
-      resonator(wood, null, pitch * voice.stretch, when, amplitude * 0.23 * accent, 0.003,
-        transient, 0.27, 0.16);
-      resonator(wood, null, pitch * 0.995, when + 0.002, amplitude * 0.27, attack, hold, 0.51, tail);
-    } else {
-      resonator(wood, voice.body, pitch * voice.stretch, when + 0.003,
-        amplitude * 0.38, attack, hold, voice.decay * 0.75, tail);
-      hitNoise(when, Math.min(4400, hz * 5), 0.96, 0.32, amplitude * 0.23, output, attack);
+    function layer(destination, waveform, ratio, gain, rise, decay, drift) {
+      const osc = resonator(destination, waveform, pitch * ratio, when, amplitude * gain, rise, hold, decay, tail);
+      if (from !== undefined) {
+        osc.frequency.setValueAtTime(frequency(from) * ratio, when);
+        osc.frequency.exponentialRampToValueAtTime(pitch * ratio, when + Math.min(0.093, hold * 0.57));
+      }
+      const bend = voice.bend * accent;
+      osc.detune.setValueAtTime(drift + bend, when);
+      osc.detune.linearRampToValueAtTime(drift, when + Math.min(hold * 0.6, voice.bass ? .032 : .084));
+      if (voice.vibrato) {
+        const quarter = .055 - voice.tint * .014;
+        for (let i = 1; .10 + i * quarter < hold; i++) {
+          const width = Math.min(1, i * .22) * voice.vibrato;
+          const offset = i % 2 ? (i % 4 === 1 ? width : -width) : 0;
+          osc.detune.linearRampToValueAtTime(drift + offset, when + .10 + i * quarter);
+        }
+      }
     }
+    layer(filter, voice.body, 1, 1, attack, voice.decay, 0);
+    const upper = solo ? overtones[Number(voice === answer)] : filter;
+    layer(upper, voice.color, voice.ratio, voice.mix * (.25 + .68 * Math.min(1.42, brightness)), colorRise,
+      voice.ring * (.70 + motion * .58 + .30 * shade), voice.drift);
   }
 
   // Keep the kit entirely dry. Short pitch transients model the drum head,
@@ -360,8 +361,18 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     });
   }
 
-  function accompany(section, bar, position, when, length, energy, id, duration, motion) {
-    const strike = pocket.pattern[bar % 2][position];
+  function accompany(section, bar, position, when, length, energy, id, duration, motion, laidBack) {
+    // One rolled chord can fill a bar without repeating the same stab.
+    // On alternate answers, leave space for a lighter two-note pickup.
+    let strike = pocket.pattern[bar % 2][position];
+    if (laidBack) {
+      const n = pocket.pattern[0].length;
+      const pickup = (bar + section.variation) % 2 && energy;
+      const start = Number(energy && (bar + section.variation + Number(pocket.reverse)) % 3 === 1);
+      if (position === start) strike = { part: 'roll', length: (pickup ? n - 2.3 : n * .88) - start, level: .024 };
+      else if (pickup && position === n - 2) strike = { part: 'pair', length: 1.58, level: .016 };
+      else return;
+    }
     if (!strike) return;
     const { part, finger, level } = strike;
     const { motif, variation } = section;
@@ -396,15 +407,21 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
     const { motif, variation } = section;
     const { id } = groove;
     const bar = Math.floor(step / n);
-    const energy = section.finale && bar >= 2 ? 3 - bar : section.energy;
+    const intensity = section.finale && bar >= 2 ? 3 - bar : section.energy;
+    const chill = groove.chill || !intensity;
+    const energy = groove.chill && intensity > 1 ? intensity - 1 : intensity;
+    const laidBack = chill && energy < 2;
     const bassCall = section.bassLead && bar % 2 === 0;
     const head = !bassCall && section.lead[step];
     // Some songs open on the melody and accompaniment alone, others
     // introduce the rhythm section on the very first beat.
     const intro = clock < n * pocket.introBars;
     const ending = position === n - 1 && bar === 3;
+    // Let the bass come back before the faster backbeat, then settle
+    // into half time a bar before the end of the phrase.
+    const drumEnergy = chill && energy === 2 && (bar === 0 || bar === 3) ? 1 : energy;
     const { kick, snare } = styleDrums.play(id, kit,
-      { scene, when, position, duration, pulse, bar, energy, intro, ending });
+      { scene, when, position, duration, pulse, bar, energy: drumEnergy, intro, ending, chill });
     const length = 30 / scene.bpm;
     const base = section.bass[step];
     if (kick && comp !== keys) {
@@ -415,11 +432,27 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
         node.gain.linearRampToValueAtTime(1, when + duration * 0.94);
       }
     }
-    const phase = clock / (pocket.cycle * n);
-    const motion = 0.42 + 0.12 * energy - 0.32 * Math.cos(2 * Math.PI * phase);
+    pocket.bar = clock / n;
+    const phase = pocket.bar / pocket.cycle;
+    const motion = (0.42 + 0.12 * energy - 0.32 * Math.cos(2 * Math.PI * phase)) * (chill ? .65 : 1);
     const offbeat = id === 'house' || id === 'trance' || id === 'deep';
     const skipRoot = offbeat && !position && energy && !bassCall;
-    if (base && !skipRoot && ((!intro && energy) || !position)) {
+    if (laidBack && !bassCall && !intro) {
+      // Sustain the root until the last syncopation from the original
+      // bass riff, even when the song is in an uneven meter.
+      const first = step - position;
+      let pickup = n;
+      for (let i = n - 1; energy && i >= groove.middle; --i) {
+        if (section.bass[first + i]) { pickup = i; break; }
+      }
+      if (!position || position === pickup) {
+        const span = position ? n - position : pickup;
+        const time = span * length + (span % 2 ? duration - length : 0);
+        note(bass, low, base.midi, when + .009, Math.min(2.6, time * .88), .089,
+          position ? .73 : .94, motion);
+        pocket.lastBass = base.midi;
+      }
+    } else if (base && !skipRoot && ((!intro && energy) || !position)) {
       const rolling = id === 'acid' || id === 'techno' || id === 'synthwave';
       const gate = bassCall ? 0.76 : rolling ? 0.70 : id === 'dnb' ? 0.98 :
         (position === 0 ? 1 : 0.8) * pocket.gate;
@@ -436,13 +469,23 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
         note(bass, low, base.midi, when + duration * 0.52, duration * 0.33, level, 0.62, motion);
       }
     }
-    accompany(section, bar, position, when, length, energy, id, duration, motion);
+    accompany(section, bar, position, when, length, energy, id, duration, motion, laidBack);
     if (head && (energy || bar % 2 === 1) && !(section.sparse && bar < 2)) {
       const other = (motif.shape !== scene.lead.shape) !== (bar % 2 === 1 && section.trade);
       const push = head.late ? duration * 0.47 : 0;
       const t = when + push + pocket.lead + wobble(0.006);
-      const span = head.spacing * length + (head.spacing % 2 ? duration - length : 0);
-      const gate = id === 'acid' || id === 'techno' ? 0.37 :
+      let spacing = head.spacing;
+      // Sustain the first note of a call, leaving its answer intact.
+      if (laidBack && bar % 2 === 0) {
+        const start = step - position;
+        let first = 0, last = n - 1;
+        while (!section.lead[start + first]) ++first;
+        while (!section.lead[start + last]) --last;
+        if (position !== last && position !== first) return { kick, snare };
+        if (position !== last) spacing = last - first;
+      }
+      const span = spacing * length + (spacing % 2 ? duration - length : 0);
+      const gate = laidBack ? .97 : id === 'acid' || id === 'techno' ? 0.37 :
         id === 'garage' || id === 'house' || id === 'breaks' ? 0.62 : 0.97;
       const hold = Math.min(1.66, (span - push) * head.gate * gate);
       const pitch = head.midi + section.transpose;
@@ -450,7 +493,7 @@ function createWebBand(audio, { mixOutput, effects, space, drumOutput, random, n
       const peak = level * (1 - Math.max(0, pitch - 72) * 0.024);
       const voice = other ? answer : lead;
       const channel = other ? reply : melody;
-      const grace = pocket.grace && variation && head.grace && bar % 2 && hold > 0.42 && head.accent > 0.9;
+      const grace = !laidBack && pocket.grace && variation && head.grace && bar % 2 && hold > 0.42 && head.accent > 0.9;
       const turn = grace ? Math.min(0.079, duration * 0.27, hold * 0.4) : 0;
       if (grace) note(voice, channel, head.grace + section.transpose, t, turn * 0.88, peak, 0.52);
       note(voice, channel, pitch, t + turn, hold - turn, peak, head.accent, motion);
